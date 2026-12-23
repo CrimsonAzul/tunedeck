@@ -24,6 +24,14 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
+    <Style x:Key="Tab" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="FontSize" Value="15"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <Border x:Name="b" Background="Transparent" BorderThickness="0,0,0,2" BorderBrush="Transparent" Padding="0,0,0,3"><ContentPresenter VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource Ink}"/></Trigger><Trigger Property="IsChecked" Value="True"><Setter Property="Foreground" Value="{StaticResource Ink}"/><Setter TargetName="b" Property="BorderBrush" Value="#EFEFEF"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+
     <Style TargetType="CheckBox">
       <Setter Property="Foreground" Value="{StaticResource Ink}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
@@ -77,12 +85,30 @@
 
     <DockPanel Margin="14,16,4,14">
       <StackPanel DockPanel.Dock="Top" Margin="12,0,0,14"><TextBlock Text="TuneDeck" FontSize="20" FontWeight="SemiBold"/><TextBlock x:Name="Model" Style="{StaticResource S}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/></StackPanel>
-      <StackPanel DockPanel.Dock="Bottom" Margin="12,8,0,0"><CheckBox x:Name="AtStart" Content="Start with Windows"/></StackPanel>
+      <StackPanel DockPanel.Dock="Bottom" Margin="0,4,0,0"><Button x:Name="OpenSettings" Content="Settings" Style="{StaticResource Quiet}" HorizontalContentAlignment="Left" Padding="12,8"/><CheckBox x:Name="AtStart" Content="Start with Windows" Margin="12,8,0,0"/></StackPanel>
       <Button x:Name="New" DockPanel.Dock="Bottom" Content="+  New profile" Style="{StaticResource Quiet}" HorizontalContentAlignment="Left" Padding="12,8"/>
       <ListBox x:Name="List" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Profiles"/>
     </DockPanel>
 
-    <Grid Grid.Column="1" Margin="14,16,18,16">
+    <ScrollViewer x:Name="SettingsView" Grid.Column="1" Margin="14,16,10,16" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"><StackPanel Margin="0,0,8,0">
+      <DockPanel Margin="0,0,0,12"><Button x:Name="CloseSettings" DockPanel.Dock="Right" Content="Done"/><TextBlock Text="Settings" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/></DockPanel>
+      <Border Style="{StaticResource CardBox}"><StackPanel>
+        <TextBlock Text="Programs that interfere" Style="{StaticResource H}"/>
+        <TextBlock Style="{StaticResource S}" Margin="0,4,0,8" Text="These change the same fans, modes or clocks as TuneDeck, so the two would keep undoing each other."/>
+        <StackPanel x:Name="Others"/>
+        <WrapPanel Margin="0,10,0,0"><Button x:Name="ClearAll" Content="Close them all" Margin="0,0,8,0"/><Button x:Name="RestoreServices" Content="Turn the services back on"/></WrapPanel>
+        <TextBlock x:Name="ClearText" Style="{StaticResource S}" Margin="0,8,0,0"/>
+        <CheckBox x:Name="AutoClose" Content="Close these programs by itself while a profile is on" Margin="0,12,0,0"/>
+      </StackPanel></Border>
+      <Border Style="{StaticResource CardBox}" Margin="0,12,0,0"><StackPanel>
+        <TextBlock Text="Updates" Style="{StaticResource H}"/>
+        <TextBlock x:Name="VersionText" Style="{StaticResource S}" Margin="0,4,0,10"/>
+        <CheckBox x:Name="AutoUpdate" Content="Tell me when there's a new version"/>
+        <Button x:Name="CheckUpdate" Content="Check now" HorizontalAlignment="Left" Margin="0,12,0,0"/>
+      </StackPanel></Border>
+    </StackPanel></ScrollViewer>
+
+    <Grid x:Name="MainView" Grid.Column="1" Margin="14,16,18,16">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 
       <DockPanel>
@@ -110,7 +136,20 @@
         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="338"/></Grid.ColumnDefinitions>
         <Border Style="{StaticResource CardBox}">
           <DockPanel>
-            <DockPanel DockPanel.Dock="Top"><CheckBox x:Name="OwnFans" DockPanel.Dock="Right" Content="Use my curve"/><TextBlock Text="Fan curve" Style="{StaticResource H}"/></DockPanel>
+            <DockPanel DockPanel.Dock="Top" LastChildFill="False"><CheckBox x:Name="OwnFans" DockPanel.Dock="Right" Content="Use my curve"/>
+              <StackPanel x:Name="Tabs" Orientation="Horizontal"><RadioButton x:Name="TabFans" GroupName="tab" Style="{StaticResource Tab}" IsChecked="True" Content="Fan curve" Margin="0,0,18,0"/><RadioButton x:Name="TabHeat" GroupName="tab" Style="{StaticResource Tab}" Content="Temperature limit"/></StackPanel>
+            </DockPanel>
+            <Grid>
+            <DockPanel x:Name="HeatView" Visibility="Collapsed">
+              <TextBlock DockPanel.Dock="Top" Style="{StaticResource S}" Margin="0,6,0,6" Text="TuneDeck slows a chip down just enough to keep it under its limit, and gives the speed back when it has cooled."/>
+              <TextBlock x:Name="HeatText" DockPanel.Dock="Bottom" Style="{StaticResource S}" Margin="0,8,0,0"/>
+              <Grid DockPanel.Dock="Bottom" Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <StackPanel><DockPanel><TextBlock x:Name="CpuHeatText" DockPanel.Dock="Right"/><TextBlock Text="CPU stays under"/></DockPanel><Slider x:Name="CpuHeat" Minimum="55" Maximum="96" TickFrequency="1" SmallChange="1" LargeChange="5" AutomationProperties.Name="CPU temperature limit"/></StackPanel>
+                <StackPanel x:Name="GpuHeatBox" Grid.Column="2"><DockPanel><TextBlock x:Name="GpuHeatText" DockPanel.Dock="Right"/><TextBlock Text="GPU stays under"/></DockPanel><Slider x:Name="GpuHeat" Minimum="55" Maximum="88" TickFrequency="1" SmallChange="1" LargeChange="5" AutomationProperties.Name="GPU temperature limit"/></StackPanel>
+              </Grid>
+              <Border x:Name="HistoryHost"/>
+            </DockPanel>
+            <DockPanel x:Name="FanView">
             <DockPanel DockPanel.Dock="Top" Margin="0,8,0,4">
               <CheckBox x:Name="BothFans" DockPanel.Dock="Right" Content="Fans work together" ToolTip="Both fans follow whichever chip needs more cooling. In most laptops they cool the same heatpipes, so this usually cools better for the same noise."/>
               <Border Style="{StaticResource SegBox}" Margin="0" HorizontalAlignment="Left"><StackPanel Orientation="Horizontal">
@@ -123,12 +162,14 @@
               <TextBlock x:Name="CurveHint" Style="{StaticResource S}" VerticalAlignment="Center"/>
             </DockPanel>
             <Border x:Name="ChartHost"/>
+            </DockPanel>
+            </Grid>
           </DockPanel>
         </Border>
 
         <Border Grid.Column="2" Style="{StaticResource CardBox}" Padding="16,12,8,12">
           <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="0,0,8,0">
-            <TextBlock Text="ASUS mode" ToolTip="How much power the laptop's own firmware allows the CPU and GPU"/>
+            <TextBlock x:Name="ModeText" Text="ASUS mode" ToolTip="How much power the laptop's own firmware allows the CPU and GPU"/>
             <Border Style="{StaticResource SegBox}"><UniformGrid x:Name="ModeSeg" Rows="1"><RadioButton Style="{StaticResource Seg}" GroupName="m" Tag="2" Content="Silent"/><RadioButton Style="{StaticResource Seg}" GroupName="m" Tag="0" Content="Balanced"/><RadioButton Style="{StaticResource Seg}" GroupName="m" Tag="1" Content="Turbo"/></UniformGrid></Border>
             <TextBlock Text="CPU boost" Margin="0,13,0,0" ToolTip="Off: the CPU never goes above its base speed. Much cooler and quieter, but slower."/>
             <Border Style="{StaticResource SegBox}"><UniformGrid x:Name="BoostSeg" Rows="1"><RadioButton Style="{StaticResource Seg}" GroupName="b" Tag="-1" Content="Leave"/><RadioButton Style="{StaticResource Seg}" GroupName="b" Tag="0" Content="Off"/><RadioButton Style="{StaticResource Seg}" GroupName="b" Tag="4" Content="Normal"/><RadioButton Style="{StaticResource Seg}" GroupName="b" Tag="2" Content="Max"/></UniformGrid></Border>

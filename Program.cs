@@ -14,7 +14,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("TuneDeck")]
 [assembly: AssemblyDescription("Fan curves, CPU and GPU tuning for ASUS laptops")]
-[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
 
 namespace TuneDeck
 {
@@ -23,14 +23,15 @@ namespace TuneDeck
     // One background thread does everything that touches the laptop, so two things never happen at once
     sealed class Host
     {
-        public readonly IHardware Hw; public readonly Store Store; public readonly Engine Engine; public readonly bool Demo;
+        public readonly IHardware Hw; public readonly Store Store; public readonly Engine Engine; public readonly bool Demo; public readonly ISystem Sys; public readonly Rivals Rivals;
+        public volatile List<Found> Others = new List<Found>();                  // programs and services that change the same settings
         public volatile Live Now = new Live(); public volatile bool WindowOpen; public volatile HashSet<string> Running = new HashSet<string>();
         readonly BlockingCollection<Action> jobs = new BlockingCollection<Action>(); readonly Thread loop; volatile bool stop;
         readonly string folder; EventWaitHandle beat; Process guard;
 
-        public Host(IHardware hw, Store store, string folder, bool demo, bool useGuard)
+        public Host(IHardware hw, Store store, string folder, bool demo, bool useGuard, ISystem sys)
         {
-            Hw = hw; Store = store; Demo = demo; this.folder = folder; Engine = new Engine(hw, store);
+            Sys = sys; Rivals = new Rivals(sys, store); Hw = hw; Store = store; Demo = demo; this.folder = folder; Engine = new Engine(hw, store);
             if (useGuard) Engine.OnControl = delegate(bool on) { return on ? StartGuard() : StopGuard(); };
             loop = new Thread(Loop) { IsBackground = true, Name = "hardware" };
         }
@@ -60,7 +61,10 @@ namespace TuneDeck
                     if (now - lastSlow >= 4)
                     {
                         lastSlow = now;
-                        if (WindowOpen || Store.Rules.Keys.ToArray().Any(k => k.StartsWith("game:"))) Running = Programs();
+                        bool close = Engine.Active != null && Store.Options.ContainsKey("autoclose");
+                        if (WindowOpen || close || Store.Rules.Keys.ToArray().Any(k => k.StartsWith("game:"))) Running = Sys.Programs();
+                        if (WindowOpen || close) Others = Rivals.Look(Running);
+                        if (close) foreach (var x in Others.SelectMany(o => o.Programs)) if (!stubborn.Contains(x) && !Sys.Close(x)) stubborn.Add(x);
                         lock (Store) Engine.Auto(Running);
                         if (Engine.Active != null && beat != null && (guard == null || guard.HasExited)) StartGuard();
                     }
@@ -80,12 +84,7 @@ namespace TuneDeck
             for (int i = 0; i < 2; i++) { l.Rpm[i] = Hw.FanRpm(i); l.Level[i] = Engine.FanLevel(i); }
             Now = l;
         }
-        static HashSet<string> Programs()
-        {
-            var all = new HashSet<string>();
-            foreach (var p in Process.GetProcesses()) { all.Add(p.ProcessName.ToLowerInvariant() + ".exe"); p.Dispose(); }
-            return all;
-        }
+        readonly HashSet<string> stubborn = new HashSet<string>();                 // couldn't be closed without administrator rights, so don't keep trying
 
         // ---------- the helper ----------
         bool StartGuard()
@@ -138,10 +137,15 @@ namespace TuneDeck
         [STAThread]
         static void Main(string[] args)
         {
+            Updater.Setup("TuneDeck", "TuneDeck", "tunedeck", @"Local\TuneDeckQuit"); if (Updater.Handle(args)) return;
             bool demo = Has(args, "--demo"); string folder = Arg(args, "--folder") ?? (demo ? Path.Combine(Path.GetTempPath(), "TuneDeckDemo") : Path.GetDirectoryName(Exe));
             Directory.CreateDirectory(folder);
             Func<IHardware> hardware = delegate { return demo ? (IHardware)new SimHardware(Path.Combine(folder, "sim.ini")) : new RealHardware(); };
             int pid; if (int.TryParse(Arg(args, "--guard"), out pid)) { Host.Guard(pid, folder, hardware); return; }
+            if (Has(args, "--clear") || Has(args, "--restore-services"))          // started as administrator by the Settings page, for just this
+            {
+                var r = new Rivals(new RealSystem(RealHardware.IsAdmin, folder), new Store(folder)); Environment.ExitCode = Has(args, "--clear") ? r.ClearHere() : r.RestoreHere(); return;
+            }
             if (int.TryParse(Arg(args, "--after"), out pid)) try { Process.GetProcessById(pid).WaitForExit(10000); } catch (ArgumentException) { }
 
             string name = demo ? "TuneDeckDemo" : "TuneDeck"; bool first, isNew, leave = Has(args, "--quit");
@@ -151,10 +155,11 @@ namespace TuneDeck
             if (!first) { (leave ? bye : show).Set(); return; }
             if (leave) return;
 
-            var hw = hardware(); var store = new Store(folder);
+            var hw = hardware(); var store = new Store(folder); store.FitTo(hw);
+            ISystem sys = demo ? (ISystem)new SimSystem((s, what) => what == "--clear" ? new Rivals(s, store).ClearHere() : new Rivals(s, store).RestoreHere()) : new RealSystem(hw.Admin, folder);
             try { store.Save(); } catch (Exception e) { MessageBox.Show("TuneDeck can't save its settings in its own folder:\n" + e.Message, "TuneDeck"); return; }
             Engine.Rescue(hw, store);                                       // if the laptop lost power while TuneDeck was in control
-            var host = new Host(hw, store, folder, demo, true); if (host.Engine.LastEndedBadly) { host.Engine.Distrust(); host.Engine.ClearMarks(); }
+            var host = new Host(hw, store, folder, demo, true, sys); if (host.Engine.LastEndedBadly) { host.Engine.Distrust(); host.Engine.ClearMarks(); }
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             var deck = new Deck(host);
             using (var tray = new Forms.NotifyIcon { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Exe), Text = "TuneDeck", Visible = true })
@@ -168,7 +173,7 @@ namespace TuneDeck
                     menu.MenuItems.Clear(); var active = host.Engine.Active;
                     foreach (var p in store.Profiles.ToArray()) { var it = p; menu.MenuItems.Add(new Forms.MenuItem(p.Name, delegate { host.Turn(it); }) { RadioCheck = true, Checked = active != null && active.Name == p.Name }); }
                     menu.MenuItems.Add(new Forms.MenuItem("Off (the laptop decides)", delegate { host.Off(); }) { RadioCheck = true, Checked = active == null });
-                    menu.MenuItems.Add("-"); menu.MenuItems.Add("Open TuneDeck", delegate { deck.Open(); }); menu.MenuItems.Add("Exit", delegate { quit(null); });
+                    menu.MenuItems.Add("-"); menu.MenuItems.Add("Open TuneDeck", delegate { deck.Open(); }); if (!demo) menu.MenuItems.Add("Check for updates", delegate { Updater.Look(true); }); menu.MenuItems.Add("Exit", delegate { quit(null); });
                 };
                 menu.MenuItems.Add("-");                                    // an empty menu would never open
                 tray.ContextMenu = menu; tray.MouseClick += delegate(object s, Forms.MouseEventArgs e) { if (e.Button == Forms.MouseButtons.Left) deck.Open(); };
@@ -188,6 +193,7 @@ namespace TuneDeck
                 host.Start();
                 string use = Arg(args, "--use"); var chosen = use == null ? null : store.Find(use); if (chosen != null) host.Turn(chosen); else host.TurnOnLast();
                 if (!Has(args, "--tray")) deck.Open();
+                if (!demo) Updater.Begin("--folder \"" + folder.TrimEnd('\\') + "\"");
                 app.Run();
             }
             GC.KeepAlive(one);

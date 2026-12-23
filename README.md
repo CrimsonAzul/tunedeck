@@ -14,10 +14,21 @@ A profile holds everything together:
 - a curve for each fan
 - CPU boost, priority and speed limit
 - GPU clock, memory and speed limit, up or down
+- a temperature limit for the CPU and GPU
 
 Pick a profile to turn it on. Changes apply by themselves. **Off** puts your CPU and GPU settings back, sets the ASUS mode to Balanced, and lets the laptop run its own fans.
 
 Profiles can also turn on when you plug in, go on battery, or start a program. The one you picked last comes back the next time TuneDeck starts.
+
+### No fan control on your laptop?
+
+Many laptops don't let programs control their fans. TuneDeck then keeps the heat down instead: pick a temperature, and it slows the CPU or GPU just enough to stay under it. The speed comes back when the chip has cooled.
+
+This doesn't need an ASUS laptop. Without ASUS modes, TuneDeck uses Windows' own power modes. So far it has only been tried on a simulated laptop of that kind.
+
+### Programs that interfere
+
+Armoury Crate, G-Helper, ThrottleStop, MSI Afterburner and a few others change the same settings. TuneDeck tells you when one is running and can close them all with one click. ASUS's services are switched off so they stay off, and Settings has a button to turn them back on. Only services that get in the way are touched. It can also close interfering programs by itself while a profile is on.
 
 ## Safety
 
@@ -32,16 +43,19 @@ Profiles can also turn on when you plug in, go on battery, or start a program. T
 
 1. Download `TuneDeck.exe` from [Releases](../../releases).
 2. Put it in a folder of its own. It keeps its settings next to itself.
-3. Close G-Helper, Armoury Crate or ThrottleStop first. Two programs changing the same settings will fight.
-4. Run it.
+3. Run it. If a program that interferes is running, TuneDeck offers to close it.
 
 The program isn't signed, so Windows may warn you the first time. You can also [build it yourself](#build-and-test).
 
 ## Good to know
 
-- Changing GPU clocks needs administrator rights and an NVIDIA GPU. The rest doesn't. TuneDeck offers a restart button when it needs them.
+- GPU settings need administrator rights and an NVIDIA GPU, and switching off services needs your permission once. The rest needs neither.
 - Some ASUS models accept a whole fan curve. Others, like the FX516PM, only accept a speed, so TuneDeck follows the curve itself while it runs. Only the second kind has been tried on a real laptop.
 - Not included: power limits in watts, and CPU voltage (undervolting).
+
+## Updates
+
+Once a day it asks GitHub whether there is a newer version, and shows a small window if there is. You choose: update now, later, or skip that version. Nothing is downloaded before you say yes, the download is checked, and nothing about you or your PC is sent. It waits while a full-screen game is running. You can switch it off in Settings.
 
 ## Build and test
 

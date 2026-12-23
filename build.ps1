@@ -1,7 +1,7 @@
 # Builds TuneDeck.exe with the C# compiler that ships with Windows.
 #   -Out  : where to put the program (default: next to this script)
 #   -Extra: extra source file, used for the self-test build
-param([string]$Out = (Join-Path $PSScriptRoot 'TuneDeck.exe'), [string]$Extra = '')
+param([string]$Out = (Join-Path $PSScriptRoot 'TuneDeck.exe'), [string]$Extra = '', [string]$Define = '')
 
 $fw = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 
@@ -23,10 +23,10 @@ $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); 
 $bw.Write($png); $bw.Close()
 
 $refs = 'PresentationFramework', 'PresentationCore', 'WindowsBase' | ForEach-Object { "/r:$fw\WPF\$_.dll" }
-$refs += 'System', 'System.Core', 'System.Xaml', 'System.Drawing', 'System.Windows.Forms' | ForEach-Object { "/r:$fw\$_.dll" }
+$refs += 'System', 'System.Core', 'System.Xaml', 'System.Drawing', 'System.Windows.Forms', 'System.ServiceProcess', 'System.Web.Extensions' | ForEach-Object { "/r:$fw\$_.dll" }
 $opts = @('/nologo', '/target:winexe', '/optimize+', '/platform:x64', "/win32icon:$ico", "/resource:$PSScriptRoot\Window.xaml,Window.xaml", "/out:$Out")
-if ($Extra) { $opts += '/define:SELFTEST' }
-$src = @('Hardware.cs', 'Engine.cs', 'Sim.cs', 'Window.cs', 'Program.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }); if ($Extra) { $src += $Extra }
+if ($Extra) { $opts += '/define:SELFTEST' }; if ($Define) { $opts += "/define:$Define" }
+$src = @('Hardware.cs', 'Engine.cs', 'Rivals.cs', 'Sim.cs', 'Window.cs', 'Program.cs', 'Updater.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }); if ($Extra) { $src += $Extra }
 & "$fw\csc.exe" $opts $refs $src
 $code = $LASTEXITCODE
 Remove-Item $ico

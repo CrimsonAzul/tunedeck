@@ -19,13 +19,14 @@ namespace TuneDeck
     sealed class CpuPower
     {
         public int BoostAc = -1, BoostDc = -1, EppAc = -1, EppDc = -1, MaxAc = -1, MaxDc = -1;       // -1 = leave alone
-        public static CpuPower Same(int boost, int epp, int max) { return new CpuPower { BoostAc = boost, BoostDc = boost, EppAc = epp, EppDc = epp, MaxAc = max, MaxDc = max }; }
-        public override string ToString() { return string.Join(",", new[] { BoostAc, BoostDc, EppAc, EppDc, MaxAc, MaxDc }); }
+        public int Epp1Ac = -1, Epp1Dc = -1, Max1Ac = -1, Max1Dc = -1;                               // the same for the fast cores of CPUs with two kinds of cores
+        public static CpuPower Same(int boost, int epp, int max) { return new CpuPower { BoostAc = boost, BoostDc = boost, EppAc = epp, EppDc = epp, MaxAc = max, MaxDc = max, Epp1Ac = epp, Epp1Dc = epp, Max1Ac = max, Max1Dc = max }; }
+        public override string ToString() { return string.Join(",", new[] { BoostAc, BoostDc, EppAc, EppDc, MaxAc, MaxDc, Epp1Ac, Epp1Dc, Max1Ac, Max1Dc }); }
         public static CpuPower Parse(string s)
         {
-            var v = (s ?? "").Split(','); var n = new int[6]; if (v.Length != 6) return null;
-            for (int i = 0; i < 6; i++) if (!int.TryParse(v[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out n[i])) return null;
-            return new CpuPower { BoostAc = n[0], BoostDc = n[1], EppAc = n[2], EppDc = n[3], MaxAc = n[4], MaxDc = n[5] };
+            var v = (s ?? "").Split(','); var n = new[] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 }; if (v.Length != 6 && v.Length != 10) return null;
+            for (int i = 0; i < v.Length; i++) if (!int.TryParse(v[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out n[i])) return null;
+            return new CpuPower { BoostAc = n[0], BoostDc = n[1], EppAc = n[2], EppDc = n[3], MaxAc = n[4], MaxDc = n[5], Epp1Ac = n[6], Epp1Dc = n[7], Max1Ac = n[8], Max1Dc = n[9] };
         }
     }
 
@@ -40,6 +41,9 @@ namespace TuneDeck
         bool Admin { get; }
         int GpuMaxClock { get; }
         int CpuTemp(); int GpuTemp(); int FanRpm(int fan);                 // -1 = can't be read. Fan 0 = CPU, 1 = GPU
+        bool AsusModes { get; }                                            // false: no ASUS modes here, so SetMode uses Windows' own power modes
+        string ReadPowerMode(); bool WritePowerMode(string mode);          // Windows' power mode, to put it back later. null when it isn't used
+        int GpuClock();
         bool SetMode(int mode);                                            // 0 balanced (the laptop's normal mode), 1 turbo, 2 silent. Also hands the fans back to the laptop. The mode can be set but not read: asking gives the same number whatever is on
         bool SetFanSpeed(int fan, int percent);
         bool SetFanCurve(int fan, Curve curve);
@@ -59,7 +63,7 @@ namespace TuneDeck
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sec, uint mode, uint flags, IntPtr template);
         [DllImport("kernel32", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint code, byte[] input, int inLen, byte[] output, int outLen, out int got, IntPtr overlapped);
         const uint Get = 0x53545344, Set = 0x53564544;                     // "DSTS" reads a value, "DEVS" changes one
-        const uint DevMode = 0x00120075, DevCpuTemp = 0x00120094, DevGpuTemp = 0x00120097;
+        const uint DevMode = 0x00120075, DevVivoMode = 0x00110019, DevCpuTemp = 0x00120094, DevGpuTemp = 0x00120097;
         static readonly uint[] DevRpm = { 0x00110013, 0x00110014 }, DevSpeed = { 0x00110022, 0x00110023 }, DevCurve = { 0x00110024, 0x00110025 };
         readonly SafeFileHandle atk; readonly object gate = new object();
 
@@ -74,7 +78,7 @@ namespace TuneDeck
         bool Write(uint device, byte[] data) { var o = Call(Set, device, data); return o != null && BitConverter.ToInt32(o, 0) == 1; }
 
         static int Sane(int t) { return t > 0 && t < 125 ? t : -1; }
-        public int CpuTemp() { return Sane(Read(DevCpuTemp)); }
+        public int CpuTemp() { int t = Sane(Read(DevCpuTemp)); return t >= 0 ? t : ZoneTemp(); }
         // The ASUS sensor for the GPU can lag behind or read low, so NVIDIA's own reading counts too, and the hotter one wins.
         // Asking NVIDIA keeps the GPU awake, so while it does nothing TuneDeck looks away for 20 s at a time to let it fall asleep.
         int idleChecks; DateTime lookAgain; bool watched;
@@ -87,7 +91,19 @@ namespace TuneDeck
             return Math.Max(asus, Sane((int)t));
         }
         public int FanRpm(int fan) { int v = Read(DevRpm[fan]); return v < 0 || v > 120 ? -1 : v * 100; }
-        public bool SetMode(int mode) { return mode >= 0 && mode <= 2 && Write(DevMode, BitConverter.GetBytes(mode)); }
+        public bool AsusModes { get { return rog || vivo; } }
+        bool rog, vivo;
+        public bool SetMode(int mode)
+        {
+            if (mode < 0 || mode > 2) return false;
+            if (rog) return Write(DevMode, BitConverter.GetBytes(mode));
+            if (vivo) return Write(DevVivoMode, BitConverter.GetBytes(mode == 0 ? 0 : 3 - mode));      // Vivobooks and Zenbooks number silent and turbo the other way round
+            return WritePowerMode(mode == 2 ? "961cc777-2547-4f9d-8174-7d86181b8a7a" : mode == 1 ? "ded574b5-45a0-4f42-8737-46345c09c238" : Guid.Empty.ToString());
+        }
+        [DllImport("powrprof")] static extern uint PowerGetActualOverlayScheme(out Guid mode);
+        [DllImport("powrprof")] static extern uint PowerSetActiveOverlayScheme(Guid mode);
+        public string ReadPowerMode() { Guid g; try { return AsusModes || PowerGetActualOverlayScheme(out g) != 0 ? null : g.ToString(); } catch (EntryPointNotFoundException) { return null; } }
+        public bool WritePowerMode(string mode) { Guid g; try { return Guid.TryParse(mode, out g) && PowerSetActiveOverlayScheme(g) == 0; } catch (EntryPointNotFoundException) { return false; } }
         public bool SetFanSpeed(int fan, int percent) { byte v = (byte)(Math.Max(0, Math.Min(100, percent)) * 255 / 100); return Write(DevSpeed[fan], new[] { v, v }); }
         public bool SetFanCurve(int fan, Curve c) { return Write(DevCurve[fan], c.ToEight()); }
 
@@ -98,11 +114,13 @@ namespace TuneDeck
         public bool Admin { get; private set; }
         public int GpuMaxClock { get; private set; }
 
+        public static bool IsAdmin { get { using (var me = WindowsIdentity.GetCurrent()) return new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator); } }
         public RealHardware()
         {
             atk = CreateFile(@"\\.\ATKACPI", 0xC0000000, 3, IntPtr.Zero, 3, 0x80, IntPtr.Zero);
             Model = (Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName", "") as string ?? "").Split('_')[0];
-            Admin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+            Admin = IsAdmin;
+            rog = Read(DevMode) >= 0; vivo = !rog && Read(DevVivoMode) >= 0;
             var curve = Call(Get, DevCurve[0], new byte[4]);
             Fans = curve != null && curve.Any(x => x != 0) ? FanKind.Curve : Read(DevSpeed[0]) >= 0 && Read(DevSpeed[1]) >= 0 ? FanKind.Speed : FanKind.None;
             FindGpuNode();
@@ -121,7 +139,7 @@ namespace TuneDeck
         [DllImport("powrprof")] static extern uint PowerWriteDCValueIndex(IntPtr key, ref Guid scheme, ref Guid sub, ref Guid setting, uint value);
         [DllImport("kernel32")] static extern IntPtr LocalFree(IntPtr p);
         [DllImport("kernel32")] static extern bool GetSystemPowerStatus(byte[] s);
-        static Guid cpuGroup = new Guid("54533251-82be-4824-96c1-47b60b740d00"), boost = new Guid("be337238-0d82-4146-a960-4f3749d470c7"), epp = new Guid("36687f9e-e3a5-4dbf-b1dc-15eb381c6863"), top = new Guid("75b0ae3f-bce0-45a7-8c89-c9611c25e100");
+        static Guid cpuGroup = new Guid("54533251-82be-4824-96c1-47b60b740d00"), boost = new Guid("be337238-0d82-4146-a960-4f3749d470c7"), epp = new Guid("36687f9e-e3a5-4dbf-b1dc-15eb381c6863"), top = new Guid("75b0ae3f-bce0-45a7-8c89-c9611c25e100"), epp1 = new Guid("36687f9e-e3a5-4dbf-b1dc-15eb381c6864"), top1 = new Guid("75b0ae3f-bce0-45a7-8c89-c9611c25e101");
 
         static bool Plan(out Guid g) { IntPtr p; g = Guid.Empty; if (PowerGetActiveScheme(IntPtr.Zero, out p) != 0) return false; g = (Guid)Marshal.PtrToStructure(p, typeof(Guid)); LocalFree(p); return true; }
         static int Ac(ref Guid plan, ref Guid what) { uint v; return PowerReadACValueIndex(IntPtr.Zero, ref plan, ref cpuGroup, ref what, out v) == 0 ? (int)v : -1; }
@@ -133,11 +151,12 @@ namespace TuneDeck
             if (dc >= 0) ok &= PowerWriteDCValueIndex(IntPtr.Zero, ref plan, ref cpuGroup, ref what, (uint)dc) == 0;
             return ok;
         }
-        public CpuPower ReadCpu() { Guid p; if (!Plan(out p)) return new CpuPower(); return new CpuPower { BoostAc = Ac(ref p, ref boost), BoostDc = Dc(ref p, ref boost), EppAc = Ac(ref p, ref epp), EppDc = Dc(ref p, ref epp), MaxAc = Ac(ref p, ref top), MaxDc = Dc(ref p, ref top) }; }
+        public CpuPower ReadCpu() { Guid p; if (!Plan(out p)) return new CpuPower(); return new CpuPower { BoostAc = Ac(ref p, ref boost), BoostDc = Dc(ref p, ref boost), EppAc = Ac(ref p, ref epp), EppDc = Dc(ref p, ref epp), MaxAc = Ac(ref p, ref top), MaxDc = Dc(ref p, ref top), Epp1Ac = Ac(ref p, ref epp1), Epp1Dc = Dc(ref p, ref epp1), Max1Ac = Ac(ref p, ref top1), Max1Dc = Dc(ref p, ref top1) }; }
         public bool WriteCpu(CpuPower c)
         {
             Guid p; if (!Plan(out p)) return false;
             bool ok = Put(ref p, ref boost, c.BoostAc, c.BoostDc) & Put(ref p, ref epp, c.EppAc, c.EppDc) & Put(ref p, ref top, c.MaxAc, c.MaxDc);
+            Put(ref p, ref epp1, c.Epp1Ac, c.Epp1Dc); Put(ref p, ref top1, c.Max1Ac, c.Max1Dc);      // older Windows versions don't have these two
             return PowerSetActiveScheme(IntPtr.Zero, ref p) == 0 && ok;        // choosing the same plan again makes Windows use the new values
         }
         public bool OnBattery() { var s = new byte[12]; return GetSystemPowerStatus(s) && s[0] == 0; }
@@ -148,19 +167,34 @@ namespace TuneDeck
         [DllImport("pdh")] static extern uint PdhCollectQueryData(IntPtr query);
         [StructLayout(LayoutKind.Explicit, Size = 16)] struct PdhValue { [FieldOffset(0)] public uint Status; [FieldOffset(8)] public double Value; }
         [DllImport("pdh")] static extern uint PdhGetFormattedCounterValue(IntPtr counter, uint format, IntPtr type, out PdhValue value);
-        IntPtr query, cUse, cSpeed; int baseMhz;
+        [DllImport("pdh", CharSet = CharSet.Unicode)] static extern uint PdhGetFormattedCounterArrayW(IntPtr counter, uint format, ref uint size, out uint count, IntPtr items);
+        IntPtr query, cUse, cSpeed, cZone; int baseMhz, lastUse = -1, lastMhz = -1; DateTime cpuRead, zoneRead; int zone = -1;
+
+        // Windows' own temperature sensor, for laptops without the ASUS one: the hottest zone, in tenths of a kelvin
+        int ZoneTemp()
+        {
+            if ((DateTime.UtcNow - zoneRead).TotalSeconds < 1) return zone;
+            zoneRead = DateTime.UtcNow; zone = -1; if (query == IntPtr.Zero || cZone == IntPtr.Zero || !Collect()) return -1;
+            uint size = 0, n; PdhGetFormattedCounterArrayW(cZone, 0x200, ref size, out n, IntPtr.Zero); if (size == 0 || size > 100000) return -1;
+            IntPtr m = Marshal.AllocHGlobal((int)size);
+            try { if (PdhGetFormattedCounterArrayW(cZone, 0x200, ref size, out n, m) == 0) for (int i = 0; i < n; i++) if (Marshal.ReadInt32(m, i * 24 + 8) <= 1) zone = Math.Max(zone, Sane((int)Math.Round(BitConverter.Int64BitsToDouble(Marshal.ReadInt64(m, i * 24 + 16)) / 10 - 273.15))); }
+            finally { Marshal.FreeHGlobal(m); }
+            return zone;
+        }
+        bool Collect() { if ((DateTime.UtcNow - cpuRead).TotalMilliseconds < 700) return true; cpuRead = DateTime.UtcNow; return PdhCollectQueryData(query) == 0; }        // use and speed are averages since the last time, so not too often
         void CpuOpen()
         {
             baseMhz = Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "~MHz", 0) as int? ?? 0;
             if (PdhOpenQueryW(null, IntPtr.Zero, out query) != 0) { query = IntPtr.Zero; return; }
-            PdhAddEnglishCounterW(query, @"\Processor(_Total)\% Processor Time", IntPtr.Zero, out cUse); PdhAddEnglishCounterW(query, @"\Processor Information(_Total)\% Processor Performance", IntPtr.Zero, out cSpeed);
+            PdhAddEnglishCounterW(query, @"\Processor(_Total)\% Processor Time", IntPtr.Zero, out cUse); PdhAddEnglishCounterW(query, @"\Processor Information(_Total)\% Processor Performance", IntPtr.Zero, out cSpeed); if (PdhAddEnglishCounterW(query, @"\Thermal Zone Information(*)\High Precision Temperature", IntPtr.Zero, out cZone) != 0) cZone = IntPtr.Zero;
             PdhCollectQueryData(query);
         }
         public void CpuLive(out int use, out int mhz)
         {
-            use = mhz = -1; if (query == IntPtr.Zero || PdhCollectQueryData(query) != 0) return; PdhValue v;
+            use = lastUse; mhz = lastMhz; if (query == IntPtr.Zero || !Collect()) return; PdhValue v;
             if (PdhGetFormattedCounterValue(cUse, 0x200, IntPtr.Zero, out v) == 0 && v.Status <= 1) use = (int)Math.Round(v.Value);
             if (baseMhz > 0 && PdhGetFormattedCounterValue(cSpeed, 0x200, IntPtr.Zero, out v) == 0 && v.Status <= 1) mhz = (int)(v.Value * baseMhz / 100);
+            lastUse = use; lastMhz = mhz;
         }
 
         // ---------- GPU: sleeping? (asking Windows doesn't wake it up) ----------
@@ -276,6 +310,7 @@ namespace TuneDeck
         }
         public void CloseLive() { watched = false; if (nvml) { nvmlShutdown(); nvml = false; } }        // so the GPU can go to sleep while the window is closed
 
+        public int GpuClock() { uint v; return !Asleep() && OpenNvml() && nvmlDeviceGetClockInfo(dev, 0, out v) == 0 ? (int)v : -1; }
         public string WriteGpuLimit(int mhz)
         {
             if (!Admin) return mhz == 0 ? null : "the GPU speed limit needs administrator rights";

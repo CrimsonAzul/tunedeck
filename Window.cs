@@ -118,9 +118,47 @@ namespace TuneDeck
         }
     }
 
+    // CPU and GPU temperature over the last three minutes, with their limits
+    sealed class HistoryView : FrameworkElement
+    {
+        const double Left = 40, Right = 64, Top = 10, Bottom = 24; const int Low = 30, High = 100, Span = 180;
+        readonly List<int[]> past = new List<int[]>(); readonly List<DateTime> when = new List<DateTime>(); public int[] Limit = { 0, 0 }; Point mouse; bool over; static readonly Typeface face = new Typeface("Segoe UI");
+        public HistoryView() { ClipToBounds = true; System.Windows.Automation.AutomationProperties.SetName(this, "CPU and GPU temperature over the last three minutes"); }
+        public void Add(int cpu, int gpu, DateTime t) { past.Add(new[] { cpu, gpu }); when.Add(t); while (when.Count > 0 && (t - when[0]).TotalSeconds > Span + 5) { when.RemoveAt(0); past.RemoveAt(0); } InvalidateVisual(); }
+        FormattedText Text(string s, Brush b, double size) { return new FormattedText(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, face, size, b, VisualTreeHelper.GetDpi(this).PixelsPerDip); }
+        protected override void OnMouseMove(MouseEventArgs e) { mouse = e.GetPosition(this); over = true; InvalidateVisual(); }
+        protected override void OnMouseLeave(MouseEventArgs e) { over = false; InvalidateVisual(); }
+
+        protected override void OnRender(DrawingContext g)
+        {
+            double w = ActualWidth, h = ActualHeight; if (w < 160 || h < 80) return; g.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
+            var now = when.Count > 0 ? when[when.Count - 1] : DateTime.UtcNow; Func<DateTime, double> x = t => w - Right - (now - t).TotalSeconds / Span * (w - Left - Right); Func<double, double> y = v => Top + (High - Math.Max(Low, Math.Min(High, v))) / (High - Low) * (h - Top - Bottom);
+            var grid = new Pen(Paint.Grid, 1); int step = h < 200 ? 20 : 10;
+            for (int v = High; v >= Low; v -= step) { g.DrawLine(grid, new Point(Left, y(v)), new Point(w - Right, y(v))); var t = Text(v + "\u00B0", Paint.Soft, 11); g.DrawText(t, new Point(Left - 8 - t.Width, y(v) - t.Height / 2)); }
+            for (int m = 0; m <= 3; m++) { var t = Text(m == 0 ? "now" : m + " min ago", Paint.Soft, 11); g.DrawText(t, new Point(Math.Max(0, w - Right - m * 60.0 / Span * (w - Left - Right) - t.Width / 2), h - Bottom + 6)); }
+            var ends = new double[2];
+            for (int i = 0; i < 2; i++)
+            {
+                if (Limit[i] > 0) g.DrawLine(new Pen(Paint.Fan[i], 1) { DashStyle = new DashStyle(new double[] { 5, 4 }, 0) }, new Point(Left, y(Limit[i])), new Point(w - Right, y(Limit[i])));
+                var line = new StreamGeometry(); using (var c = line.Open()) { bool open = false; for (int k = 0; k < past.Count; k++) { if (past[k][i] < 0 || (now - when[k]).TotalSeconds > Span) { open = false; continue; } var p = new Point(x(when[k]), y(past[k][i])); if (open) c.LineTo(p, true, true); else { c.BeginFigure(p, false, false); open = true; } } }
+                g.DrawGeometry(null, new Pen(Paint.Fan[i], 2) { LineJoin = PenLineJoin.Round }, line);
+                ends[i] = past.Count > 0 && past[past.Count - 1][i] >= 0 ? y(past[past.Count - 1][i]) : -1; if (ends[i] >= 0) g.DrawEllipse(Paint.Fan[i], new Pen(Paint.Card, 2), new Point(w - Right, ends[i]), 5, 5);
+            }
+            if (past.Count == 0) return; var last = past[past.Count - 1]; double[] at = { ends[0], ends[1] };
+            if (ends[0] >= 0 && ends[1] >= 0 && Math.Abs(ends[0] - ends[1]) < 15) { double mid = (ends[0] + ends[1]) / 2; bool cpuUp = ends[0] <= ends[1]; at[0] = mid + (cpuUp ? -7.5 : 7.5); at[1] = mid + (cpuUp ? 7.5 : -7.5); }      // keep the two labels apart
+            for (int i = 0; i < 2; i++) if (ends[i] >= 0) { var t = Text((i == 0 ? "CPU " : "GPU ") + last[i] + "\u00B0", Paint.Ink, 12); g.DrawText(t, new Point(w - Right + 9, at[i] - t.Height / 2)); }
+
+            if (!over || mouse.X < Left || mouse.X > w - Right) return; int best = 0; for (int k = 1; k < when.Count; k++) if (Math.Abs(x(when[k]) - mouse.X) < Math.Abs(x(when[best]) - mouse.X)) best = k;
+            double mx = x(when[best]); if (mx < Left) return; g.DrawLine(new Pen(Paint.Soft, 1), new Point(mx, Top), new Point(mx, h - Bottom));
+            var rows = new[] { Text(Math.Round((now - when[best]).TotalSeconds) + " s ago", Paint.Ink, 12), Text("CPU  " + (past[best][0] < 0 ? "\u2013" : past[best][0] + "\u00B0C"), Paint.Ink, 12), Text("GPU  " + (past[best][1] < 0 ? "\u2013" : past[best][1] + "\u00B0C"), Paint.Ink, 12) };
+            double tw = rows.Max(r => r.Width) + 34, tx = mx + 12; if (tx + tw > w - Right) tx = mx - 12 - tw; g.DrawRoundedRectangle(Paint.Tip, null, new Rect(tx, Top + 2, tw, 62), 6, 6); g.DrawText(rows[0], new Point(tx + 10, Top + 7));
+            for (int i = 0; i < 2; i++) { g.DrawEllipse(Paint.Fan[i], null, new Point(tx + 14, Top + 33 + i * 17), 4, 4); g.DrawText(rows[i + 1], new Point(tx + 24, Top + 25 + i * 17)); }
+        }
+    }
+
     sealed class Deck
     {
-        readonly Host host; readonly Store store; Window w; Profile cur; bool loading; CurveView chart; DispatcherTimer timer, saver; string barState = "", choosing, shownGpu; DateTime chosenAt; bool off; Action barA, barB;
+        readonly Host host; readonly Store store; Window w; Profile cur; bool loading; CurveView chart; HistoryView history; Live seen; List<Found> othersSeen; volatile bool clearing; DispatcherTimer timer, saver; string barState = "", choosing, shownGpu; DateTime chosenAt; bool off; Action barA, barB;
         public Action<string> RestartAsAdmin = delegate { };
         public Deck(Host host) { this.host = host; store = host.Store; }
         public Window View { get { return w; } }
@@ -143,9 +181,9 @@ namespace TuneDeck
             if (host.Demo) w.Title = "TuneDeck (demo: a simulated laptop, nothing real is changed)";
             Get<TextBlock>("Model").Text = host.Hw.Model;
             saver = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) }; saver.Tick += delegate { if (Mouse.LeftButton != MouseButtonState.Pressed) Flush(); };       // not in the middle of a drag
-            chart = new CurveView(); Get<Border>("ChartHost").Child = chart; chart.Changed = Edited;
+            chart = new CurveView(); Get<Border>("ChartHost").Child = chart; chart.Changed = Edited; history = new HistoryView(); Get<Border>("HistoryHost").Child = history; seen = null; othersSeen = null;
 
-            var list = Get<ListBox>("List"); list.SelectionChanged += delegate { var it = list.SelectedItem as ListBoxItem; if (it != null && !loading) Choose((Profile)it.Tag); };
+            var list = Get<ListBox>("List"); list.SelectionChanged += delegate { var it = list.SelectedItem as ListBoxItem; if (it != null && !loading) { Settings(false); Choose((Profile)it.Tag); } }; list.PreviewMouseLeftButtonUp += delegate { Settings(false); };
             Get<Button>("New").Click += delegate { var p = new Profile { Name = Free("New profile") }; lock (store) store.Profiles.Add(p); Fill(); Choose(p); };
             Get<Button>("Copy").Click += delegate { var p = cur.Copy(); p.Name = Free(cur.Name); lock (store) store.Profiles.Add(p); Fill(); Choose(p); };
             Get<Button>("Delete").Click += delegate
@@ -163,17 +201,53 @@ namespace TuneDeck
             Segments("ModeSeg", v => cur.Mode = v); Segments("BoostSeg", v => cur.Boost = v); Segments("EppSeg", v => cur.Epp = v);
             var limit = Get<Slider>("Limit"); limit.Maximum = Math.Ceiling(host.Hw.GpuMaxClock / 15.0) * 15 + 15;
             Slide("MaxMhz", v => cur.MaxMhz = v >= 5100 ? 0 : v); Slide("Core", v => cur.GpuCore = v); Slide("Mem", v => cur.GpuMemory = v); Slide("Limit", v => cur.GpuLimit = v >= limit.Maximum ? 0 : v);
+            Slide("CpuHeat", v => cur.CpuHeat = v > Limits.CpuHeatMax ? 0 : v); Slide("GpuHeat", v => cur.GpuHeat = v > Limits.GpuHeatMax ? 0 : v);
+            Get<RadioButton>("TabFans").Checked += delegate { Tab(); }; Get<RadioButton>("TabHeat").Checked += delegate { Tab(); };
+            Get<Button>("OpenSettings").Click += delegate { Settings(true); }; Get<Button>("CloseSettings").Click += delegate { Settings(false); };
+            Get<Button>("ClearAll").Click += delegate { Clear(); }; Get<Button>("RestoreServices").Click += delegate { InBackground("Turning them back on...", host.Rivals.Restore, "The services are back on."); };
+            Option("AutoClose", "autoclose"); Get<TextBlock>("VersionText").Text = "This is TuneDeck " + Updater.Current + ". Once a day it asks GitHub whether there's a newer one. Nothing is downloaded until you say yes.";
+            var auto = Get<CheckBox>("AutoUpdate"); auto.IsChecked = Updater.Enabled; auto.Click += delegate { Updater.Enabled = auto.IsChecked == true; }; Get<Button>("CheckUpdate").Click += delegate { if (!host.Demo) Updater.Look(true); };
+            if (!host.Hw.AsusModes) { var m = Get<TextBlock>("ModeText"); m.Text = "Windows power mode"; m.ToolTip = "This laptop has no ASUS modes, so TuneDeck uses the ones from Windows"; int n = 0; foreach (RadioButton r in Get<UniformGrid>("ModeSeg").Children) r.Content = new[] { "Save power", "Balanced", "Fast" }[n++]; }
             Rule("OnAc", "ac"); Rule("OnBattery", "battery");
             var start = Get<CheckBox>("AtStart"); start.IsChecked = !host.Demo && Program.StartsWithWindows; start.IsEnabled = !host.Demo; start.Click += delegate { Program.StartsWithWindows = start.IsChecked == true; };
 
-            if (host.Hw.Fans == FanKind.None) { Get<CheckBox>("OwnFans").IsEnabled = false; Get<TextBlock>("CurveHint").Text = "This model doesn't let programs control its fans."; }
-            else Get<TextBlock>("CurveHint").Text = "Drag points. Double-click adds, right-click removes.";
+            if (host.Hw.Fans == FanKind.None) { Get<RadioButton>("TabFans").Visibility = Visibility.Collapsed; Get<RadioButton>("TabHeat").IsChecked = true; }      // no fan control here: hold the temperature instead
+            Get<TextBlock>("CurveHint").Text = "Drag points. Double-click adds, right-click removes.";
             if (host.Hw.Fans == FanKind.Curve) Get<CheckBox>("BothFans").Visibility = Visibility.Collapsed;         // there the laptop follows the curve by itself
-            if (!host.Hw.HasNvidia) Get<StackPanel>("GpuBox").Visibility = Visibility.Collapsed;
+            if (!host.Hw.HasNvidia) Get<StackPanel>("GpuBox").Visibility = Get<StackPanel>("GpuHeatBox").Visibility = Visibility.Collapsed; Tab();
             Get<TextBlock>("CantText").Text = (host.Hw.HasNvidia ? "" : "No NVIDIA GPU found. ") + "Not in TuneDeck: power limits in watts, and CPU voltage.";
 
             timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) }; timer.Tick += delegate { Refresh(); }; timer.Start();
             host.WindowOpen = true; choosing = null; if (cur == null || !store.Profiles.Contains(cur)) cur = store.Profiles[0]; Fill(); Reveal(host.Engine.Active == null ? null : store.Find(host.Engine.Active.Name)); Refresh();
+        }
+
+        void Tab()
+        {
+            bool heat = Get<RadioButton>("TabHeat").IsChecked == true; Get<FrameworkElement>("HeatView").Visibility = heat ? Visibility.Visible : Visibility.Collapsed;
+            Get<FrameworkElement>("FanView").Visibility = Get<CheckBox>("OwnFans").Visibility = heat ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        // ---------- the Settings page ----------
+        void Settings(bool open) { Get<FrameworkElement>("SettingsView").Visibility = open ? Visibility.Visible : Visibility.Collapsed; Get<FrameworkElement>("MainView").Visibility = open ? Visibility.Collapsed : Visibility.Visible; if (open) ShowOthers(); }
+        void Option(string name, string key) { var c = Get<CheckBox>(name); c.IsChecked = store.Options.ContainsKey(key); c.Click += delegate { lock (store) { if (c.IsChecked == true) store.Options[key] = "1"; else store.Options.Remove(key); } saver.Stop(); saver.Start(); }; }
+        void Clear() { InBackground("Closing them...", host.Rivals.Clear, "They're closed."); }
+        void InBackground(string busy, Func<string> work, string done)       // never on the hardware thread: Windows may be waiting for the user's permission
+        {
+            if (clearing) return; clearing = true; var ui = w.Dispatcher; Get<TextBlock>("ClearText").Text = busy; ShowOthers();
+            System.Threading.Tasks.Task.Run(delegate { string r; try { r = work(); } catch (Exception e) { r = "That didn't work: " + e.Message; } host.Others = host.Rivals.Look(host.Sys.Programs()); return r; })
+                .ContinueWith(t => ui.BeginInvoke(new Action(delegate { clearing = false; if (w == null) return; Get<TextBlock>("ClearText").Text = t.Result ?? done; if (t.Result != null && Get<FrameworkElement>("SettingsView").Visibility != Visibility.Visible) { host.Engine.Message = t.Result; host.Engine.Warning = true; } ShowOthers(); Refresh(); })));
+        }
+        void ShowOthers()
+        {
+            var box = Get<StackPanel>("Others"); var all = othersSeen = host.Others; box.Children.Clear();
+            foreach (var f in all)
+            {
+                var row = new DockPanel { Margin = new Thickness(0, 5, 0, 5) }; var s = new TextBlock { Text = f.Running ? "Running" : "Starts with Windows", Foreground = f.Running ? Paint.Warn : Paint.Soft, VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(s, Dock.Right); row.Children.Add(s);
+                var text = new StackPanel(); text.Children.Add(new TextBlock { Text = f.Who.Name + (f.Services.Count > 0 ? "  (service)" : ""), FontWeight = FontWeights.SemiBold }); text.Children.Add(new TextBlock { Text = f.Who.Note, Foreground = Paint.Soft, FontSize = 12, TextWrapping = TextWrapping.Wrap }); row.Children.Add(text); box.Children.Add(row);
+            }
+            if (all.Count == 0) box.Children.Add(new TextBlock { Text = "\u2713  Nothing is interfering right now.", Foreground = Paint.Soft });
+            bool admin = !host.Sys.Admin && all.Any(f => f.Services.Count > 0); var close = Get<Button>("ClearAll"); close.Visibility = all.Count > 0 ? Visibility.Visible : Visibility.Collapsed; close.IsEnabled = !clearing; close.Content = admin ? "Close them all (asks for permission)" : "Close them all";
+            var back = Get<Button>("RestoreServices"); back.Visibility = host.Rivals.CanRestore ? Visibility.Visible : Visibility.Collapsed; back.IsEnabled = !clearing;
         }
 
         // ---------- wiring helpers ----------
@@ -208,7 +282,7 @@ namespace TuneDeck
         void Rename(string to)
         {
             if (off) return; to = new string(to.Where(c => c != '[' && c != ']' && c != '=' && c != '"' && !char.IsControl(c)).ToArray()).Trim();
-            if (to.Length == 0 || to == cur.Name || to == "rules") { Get<TextBox>("Title").Text = cur.Name; return; }
+            if (to.Length == 0 || to == cur.Name || to == "rules" || to == "options") { Get<TextBox>("Title").Text = cur.Name; return; }
             string old = cur.Name; to = Free(to); lock (store) { cur.Name = to; foreach (var r in store.Rules.Where(r => r.Value == old).Select(r => r.Key).ToArray()) store.Rules[r] = to; }
             if (host.Engine.Active != null && host.Engine.Active.Name == old) host.Engine.Active.Name = to;
             Edited(); Fill(); Reveal(cur);
@@ -235,7 +309,7 @@ namespace TuneDeck
         static string Summary(Profile p)
         {
             var s = new List<string>(); s.Add(p.Mode == 2 ? "Silent" : p.Mode == 1 ? "Turbo" : "Balanced");
-            if (p.Boost == 0) s.Add("no boost"); if (p.GpuCore != 0) s.Add("GPU " + Signed(p.GpuCore)); else if (p.GpuLimit > 0) s.Add("GPU " + p.GpuLimit); if (p.OwnFans) s.Add("own fans");
+            if (p.Boost == 0) s.Add("no boost"); if (p.GpuCore != 0) s.Add("GPU " + Signed(p.GpuCore)); else if (p.GpuLimit > 0) s.Add("GPU " + p.GpuLimit); if (p.CpuHeat > 0) s.Add("CPU under " + p.CpuHeat + "\u00B0"); if (p.OwnFans) s.Add("own fans");
             return string.Join(", ", s);
         }
         static string Signed(int v) { return v > 0 ? "+" + v : v < 0 ? "\u2212" + -v : "0"; }
@@ -245,7 +319,7 @@ namespace TuneDeck
             cur = p; loading = true;
             Get<TextBox>("Title").Text = off ? "Off" : p.Name; shownGpu = p.GpuKey; Get<CheckBox>("OwnFans").IsChecked = p.OwnFans; Get<CheckBox>("BothFans").IsChecked = p.BothFans;
             Pick("ModeSeg", p.Mode); Pick("BoostSeg", p.Boost); Pick("EppSeg", p.Epp);
-            Get<Slider>("MaxMhz").Value = p.MaxMhz == 0 ? 5100 : p.MaxMhz; Get<Slider>("Core").Value = p.GpuCore; Get<Slider>("Mem").Value = p.GpuMemory; var l = Get<Slider>("Limit"); l.Value = p.GpuLimit == 0 ? l.Maximum : p.GpuLimit;
+            Get<Slider>("MaxMhz").Value = p.MaxMhz == 0 ? 5100 : p.MaxMhz; Get<Slider>("Core").Value = p.GpuCore; Get<Slider>("Mem").Value = p.GpuMemory; var l = Get<Slider>("Limit"); l.Value = p.GpuLimit == 0 ? l.Maximum : p.GpuLimit; Get<Slider>("CpuHeat").Value = p.CpuHeat == 0 ? 96 : p.CpuHeat; Get<Slider>("GpuHeat").Value = p.GpuHeat == 0 ? 88 : p.GpuHeat;
             loading = false; chart.Curves = p.Fans; Labels(); Refresh();
         }
         void Pick(string name, int value)            // the nearest choice, so a hand-edited value still shows something
@@ -258,6 +332,7 @@ namespace TuneDeck
         {
             Get<TextBlock>("MaxMhzText").Text = cur.MaxMhz == 0 ? "No limit" : (cur.MaxMhz / 1000.0).ToString("0.0", CultureInfo.CurrentCulture) + " GHz";
             Get<TextBlock>("CoreText").Text = cur.GpuCore == 0 ? "Normal" : Signed(cur.GpuCore) + " MHz"; Get<TextBlock>("MemText").Text = cur.GpuMemory == 0 ? "Normal" : Signed(cur.GpuMemory) + " MHz"; Get<TextBlock>("LimitText").Text = cur.GpuLimit == 0 ? "No limit" : cur.GpuLimit + " MHz";
+            Get<TextBlock>("CpuHeatText").Text = cur.CpuHeat == 0 ? "No limit" : cur.CpuHeat + "\u00B0C"; Get<TextBlock>("GpuHeatText").Text = cur.GpuHeat == 0 ? "No limit" : cur.GpuHeat + "\u00B0C"; history.Limit = new[] { cur.CpuHeat, cur.GpuHeat }; history.InvalidateVisual();
             Get<CheckBox>("BothFans").IsEnabled = cur.OwnFans; chart.Off = !cur.OwnFans; chart.InvalidateVisual();
             loading = true; string r; Get<CheckBox>("OnAc").IsChecked = store.Rules.TryGetValue("ac", out r) && r == cur.Name; Get<CheckBox>("OnBattery").IsChecked = store.Rules.TryGetValue("battery", out r) && r == cur.Name; loading = false;
             Games(); Side();
@@ -288,7 +363,6 @@ namespace TuneDeck
         }
 
         // ---------- live values and the message bar, twice a second ----------
-        static readonly string[][] rivals = { new[] { "ghelper.exe", "G-Helper" }, new[] { "armourycrate.exe", "Armoury Crate" }, new[] { "armourycrate.service.exe", "Armoury Crate" }, new[] { "throttlestop.exe", "ThrottleStop" }, new[] { "msiafterburner.exe", "MSI Afterburner" }, new[] { "fancontrol.exe", "FanControl" } };
         static string Num(int v, string unit) { return v < 0 ? "\u2013" : v + unit; }
         static bool Same(Profile a, Profile b) { return a.ToLines().Skip(1).Where(l => !l.StartsWith("kept=")).SequenceEqual(b.ToLines().Skip(1).Where(l => !l.StartsWith("kept="))); }
         string onName;
@@ -309,13 +383,18 @@ namespace TuneDeck
             if (shownGpu != cur.GpuKey && !saver.IsEnabled) Show(cur);                                                            // the GPU clocks were undone
             Get<Button>("Delete").IsEnabled = store.Profiles.Count > 1;
 
-            var rival = rivals.FirstOrDefault(r => host.Running.Contains(r[0]));
+            if (seen != l) { seen = l; if (l.CpuTemp >= 0 || l.GpuTemp >= 0) history.Add(l.CpuTemp, l.GpuTemp, DateTime.UtcNow); }
+            var held = new List<string>(); if (e.CpuCap > 0) held.Add("Holding the CPU at " + (e.CpuCap / 1000.0).ToString("0.0") + " GHz."); if (e.GpuCap > 0) held.Add("Holding the GPU at " + e.GpuCap + " MHz.");
+            Get<TextBlock>("HeatText").Text = (held.Count > 0 ? string.Join(" ", held) : off || cur.CpuHeat + cur.GpuHeat == 0 ? "" : "Cool enough, so nothing is slowed down.") + (!off && cur.GpuHeat > 0 && !host.Hw.Admin ? " The GPU limit needs administrator rights." : "");
+            if (othersSeen != host.Others && !clearing) ShowOthers();
+            var rival = host.Others.Where(f => f.Running).Select(f => f.Who.Name).ToList();
             if (e.Waiting) Bar("wait", "\uE7BA", Paint.Warn, "Keep these GPU settings? If you do nothing, they're undone in " + e.WaitLeft + " s.", "Keep", delegate { host.Do(e.Confirm); }, "Undo", delegate { host.Do(delegate { e.Undo("GPU settings undone.", false); }); });
             else if (e.GpuHeldBack) Bar("held", "\uE7BA", Paint.Warn, e.HeldBackText, "Use them", delegate { e.Warning = false; host.Turn(cur); }, null, null);
             else if (e.Warning) Bar("warn" + e.Message, "\uE7BA", Paint.Warn, e.Message, "OK", delegate { e.Warning = false; e.Message = ""; }, null, null);
-            else if (rival != null) Bar("rival" + rival[1], "\uE7BA", Paint.Warn, rival[1] + " is running too. Close one of the two, or they'll keep changing each other's settings.", null, null, null, null);
+            else if (clearing) Bar("clearing", "\uE946", Paint.Soft, "Closing them. Windows may ask for your permission.", null, null, null, null);
+            else if (rival.Count > 0) Bar("rival" + rival.Count, "\uE7BA", Paint.Warn, (rival.Count == 1 ? rival[0] + " is" : string.Join(", ", rival.Take(rival.Count - 1)) + " and " + rival.Last() + " are") + " running too, and " + (rival.Count == 1 ? "changes" : "change") + " the same settings.", rival.Count == 1 ? "Close it" : "Close them", Clear, "Details", delegate { Settings(true); });
             else if (off) Bar("off", "\uE946", Paint.Soft, "Off: the laptop decides everything. Pick a profile on the left to turn it on.", null, null, null, null);
-            else if (cur.TouchesGpu && !host.Hw.Admin) Bar("admin", "\uE7EF", Paint.Soft, cur.Name + " is on, except its GPU clocks: those need administrator rights.", "Restart as administrator", delegate { if (saver.IsEnabled) Flush(); RestartAsAdmin(cur.Name); }, null, null);
+            else if ((cur.TouchesGpu || cur.GpuHeat > 0) && !host.Hw.Admin) Bar("admin", "\uE7EF", Paint.Soft, cur.Name + " is on, except its GPU settings: those need administrator rights.", "Restart as administrator", delegate { if (saver.IsEnabled) Flush(); RestartAsAdmin(cur.Name); }, null, null);
             else Bar("on", "\uE73E", Paint.Good, cur.Name + " is on. Changes apply by themselves.", null, null, null, null);
         }
         static string Held(ulong r, int use) { return use < 60 ? "" : (r & 0x60) != 0 ? "  \u00B7  slowed by heat" : (r & 0x84) != 0 ? "  \u00B7  at its power limit" : ""; }

@@ -20,7 +20,7 @@ namespace TuneDeck
 
     static class Limits
     {
-        public const int GpuCore = 250, GpuMemory = 500, GpuLimitMin = 600, KeepSeconds = 15;
+        public const int GpuCore = 250, GpuMemory = 500, GpuLimitMin = 600, KeepSeconds = 15, HeatMin = 55, CpuHeatMax = 95, GpuHeatMax = 87;
         public const int GpuTooHot = 90;                       // GPU goes back to its original clocks
         // The slowest the fans may go at a temperature, whatever the curve says
         public static readonly Curve Floor = Curve.Parse("70:0,75:25,80:45,85:60,90:80,95:100");
@@ -77,6 +77,7 @@ namespace TuneDeck
         public string Name = "New profile";
         public int Mode, Boost = -1, Epp = -1, MaxMhz;                              // -1 = leave alone; MaxMhz and GpuLimit: 0 = no limit
         public int GpuCore, GpuMemory, GpuLimit;
+        public int CpuHeat, GpuHeat;                                               // stay under this many degrees by slowing down; 0 = no such limit
         public bool OwnFans, BothFans;                                             // BothFans: both fans follow whichever chip needs more
         public Curve[] Fans = { Curve.Parse("40:20,55:30,65:42,75:58,85:80,92:100"), Curve.Parse("40:20,55:30,65:45,75:65,83:90,88:100") };
         public string Kept = "";                                                   // the GPU settings the user has confirmed
@@ -96,13 +97,13 @@ namespace TuneDeck
             yield return "[" + Name + "]";
             yield return "mode=" + Mode; yield return "boost=" + Boost; yield return "epp=" + Epp; yield return "maxmhz=" + MaxMhz;
             yield return "gpucore=" + GpuCore; yield return "gpumemory=" + GpuMemory; yield return "gpulimit=" + GpuLimit; yield return "kept=" + Kept;
-            yield return "ownfans=" + (OwnFans ? 1 : 0); yield return "bothfans=" + (BothFans ? 1 : 0); yield return "cpufan=" + Fans[0]; yield return "gpufan=" + Fans[1];
+            yield return "cpuheat=" + CpuHeat; yield return "gpuheat=" + GpuHeat; yield return "ownfans=" + (OwnFans ? 1 : 0); yield return "bothfans=" + (BothFans ? 1 : 0); yield return "cpufan=" + Fans[0]; yield return "gpufan=" + Fans[1];
         }
         public static Profile FromLines(IEnumerable<string> lines)
         {
             var d = new Dictionary<string, string>(); foreach (var l in lines) { int i = l.IndexOf('='); if (i > 0) d[l.Substring(0, i)] = l.Substring(i + 1); }
             Func<string, int, int, int, int> n = delegate(string k, int def, int lo, int hi) { string s; int v; return d.TryGetValue(k, out s) && int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out v) && v >= lo && v <= hi ? v : def; };
-            var p = new Profile { Mode = n("mode", 0, 0, 2), Boost = n("boost", -1, -1, 4), Epp = n("epp", -1, -1, 100), MaxMhz = n("maxmhz", 0, 0, 7000), GpuCore = n("gpucore", 0, -Limits.GpuCore, Limits.GpuCore), GpuMemory = n("gpumemory", 0, -Limits.GpuMemory, Limits.GpuMemory), GpuLimit = n("gpulimit", 0, 0, 4000), OwnFans = n("ownfans", 0, 0, 1) == 1, BothFans = n("bothfans", 0, 0, 1) == 1 };
+            var p = new Profile { Mode = n("mode", 0, 0, 2), Boost = n("boost", -1, -1, 4), Epp = n("epp", -1, -1, 100), MaxMhz = n("maxmhz", 0, 0, 7000), GpuCore = n("gpucore", 0, -Limits.GpuCore, Limits.GpuCore), GpuMemory = n("gpumemory", 0, -Limits.GpuMemory, Limits.GpuMemory), GpuLimit = n("gpulimit", 0, 0, 4000), CpuHeat = n("cpuheat", 0, Limits.HeatMin, Limits.CpuHeatMax), GpuHeat = n("gpuheat", 0, Limits.HeatMin, Limits.GpuHeatMax), OwnFans = n("ownfans", 0, 0, 1) == 1, BothFans = n("bothfans", 0, 0, 1) == 1 };
             if (p.GpuLimit > 0 && p.GpuLimit < Limits.GpuLimitMin) p.GpuLimit = 0;
             string t; if (d.TryGetValue("kept", out t)) p.Kept = t;
             for (int i = 0; i < 2; i++) if (d.TryGetValue(i == 0 ? "cpufan" : "gpufan", out t)) { var c = Curve.Parse(t); if (c != null) p.Fans[i] = c; }
@@ -114,6 +115,7 @@ namespace TuneDeck
     sealed class Store
     {
         readonly string folder; public readonly List<Profile> Profiles = new List<Profile>(); public readonly Dictionary<string, string> Rules = new Dictionary<string, string>();       // "ac", "battery", "game:name.exe", and "last" (the one the user picked) -> profile name
+        public readonly Dictionary<string, string> Options = new Dictionary<string, string>();       // switches from the Settings page
         public bool FirstRun;
         public Store(string folder) { this.folder = folder; Load(); }
         public string PathOf(string f) { return Path.Combine(folder, f); }
@@ -122,7 +124,7 @@ namespace TuneDeck
         {
             string[] lines; try { lines = File.ReadAllLines(PathOf("profiles.ini")); } catch (Exception) { lines = new string[0]; }
             string name = null; var part = new List<string>();
-            Action done = delegate { if (name == "rules") foreach (var l in part) { int i = l.IndexOf('='); if (i > 0) Rules[l.Substring(0, i)] = l.Substring(i + 1); } else if (!string.IsNullOrWhiteSpace(name)) { var p = Profile.FromLines(part); p.Name = name; Profiles.Add(p); } part.Clear(); };
+            Action done = delegate { if (name == "rules" || name == "options") foreach (var l in part) { int i = l.IndexOf('='); if (i > 0) (name == "rules" ? Rules : Options)[l.Substring(0, i)] = l.Substring(i + 1); } else if (!string.IsNullOrWhiteSpace(name)) { var p = Profile.FromLines(part); p.Name = name; Profiles.Add(p); } part.Clear(); };
             foreach (var l in lines) if (l.StartsWith("[") && l.EndsWith("]")) { done(); name = l.Substring(1, l.Length - 2); } else part.Add(l);
             done();
             if (Profiles.Count > 0) return;
@@ -134,10 +136,40 @@ namespace TuneDeck
         public void Save()
         {
             var all = new List<string>(); foreach (var p in Profiles) all.AddRange(p.ToLines());
-            all.Add("[rules]"); all.AddRange(Rules.Select(r => r.Key + "=" + r.Value));
+            all.Add("[rules]"); all.AddRange(Rules.Select(r => r.Key + "=" + r.Value)); all.Add("[options]"); all.AddRange(Options.Select(o => o.Key + "=" + o.Value));
             Disk.Write(PathOf("profiles.ini"), all);
         }
+        // The starting profiles for a laptop whose fans can't be controlled: a temperature limit instead of fan curves
+        public void FitTo(IHardware hw)
+        {
+            if (!FirstRun || hw.Fans != FanKind.None) return;
+            foreach (var p in Profiles) p.OwnFans = false; Profiles[0].CpuHeat = 72; Profiles[1].CpuHeat = 85;
+        }
         public Profile Find(string name) { return Profiles.FirstOrDefault(p => p.Name == name); }
+    }
+
+    // Keeps a chip under a temperature by lowering its top speed step by step, and gives the speed back as soon as there is room
+    sealed class HeatLimit
+    {
+        readonly int lowest, step, most; double avg = -1, wait = 100; int peak;
+        public int Cap { get; private set; }                          // MHz, 0 = not slowing anything down
+        public HeatLimit(int lowest, int step, int most) { this.lowest = lowest; this.step = step; this.most = most; }
+        public void Reset() { Cap = 0; avg = -1; wait = 100; }
+
+        public bool Step(double seconds, int temp, int target, Func<int> speedNow)     // true = Cap changed
+        {
+            if (target <= 0) { bool was = Cap > 0; Reset(); return was; }
+            if (temp < 0) return false;                               // no reading: hold still
+            avg = avg < 0 ? temp : avg + (temp - avg) * (1 - Math.Exp(-seconds / 3)); wait += seconds; double over = avg - target;
+            if (over > 0.5 && wait >= 3)
+            {
+                int now = Cap; if (now == 0) { now = speedNow(); if (now <= 0) return false; peak = Math.Max(peak, now); }
+                int next = Math.Max(lowest, now - Math.Max(step, Math.Min(most, (int)(over * step / 2.5) / step * step))); if (next >= now && Cap != 0) return false;
+                Cap = next; wait = 0; return true;
+            }
+            if (over < -2 && Cap > 0 && wait >= 6) { Cap += over < -8 ? 3 * step : step; if (Cap > peak) Cap = 0; wait = 0; return true; }
+            return false;
+        }
     }
 
     sealed class FanState { public double Level = -1; public int Held = -1, Sent = -1; public double SinceSent = 1000; }
@@ -145,13 +177,15 @@ namespace TuneDeck
     sealed class Engine
     {
         readonly IHardware hw; readonly Store store; readonly object gate = new object(); readonly FanState[] fans = { new FanState(), new FanState() };
-        string usedCpu, usedGpu; int usedMode; bool ourFans, gpuOk, gpuAllowed, gpuSlept; double keepLeft; int noSensor, refused, hotGpu; bool originalKnown; int oCore, oMemory; bool oGpu; CpuPower oCpu;
+        string usedCpu, usedGpu, oPower; int usedMode; readonly HeatLimit cpuHeat = new HeatLimit(1200, 100, 400), gpuHeat = new HeatLimit(900, 30, 150); bool ourFans, gpuOk, gpuAllowed, gpuSlept; double keepLeft; int noSensor, refused, hotGpu; bool originalKnown; int oCore, oMemory; bool oGpu; CpuPower oCpu;
         public Profile Active { get; private set; }                                // null = the laptop is in charge
         public bool Waiting { get { return keepLeft > 0; } }
         public int WaitLeft { get { return (int)Math.Ceiling(keepLeft); } }
         public string Message = ""; public bool Warning;                           // the latest thing worth telling the user
         public bool GpuHeldBack { get { return Active != null && Active.NeedsConfirming && hw.Admin && !gpuAllowed; } }       // on, but waiting for the user to say yes to its GPU clocks
         public bool LastEndedBadly; public int CpuTemp = -1, GpuTemp = -1;
+        public int CpuCap { get { return cpuHeat.Cap; } }
+        public int GpuCap { get { return gpuHeat.Cap; } }                          // MHz the temperature limit holds them at right now, 0 = not needed
         public Func<bool, bool> OnControl = delegate { return true; };             // true when TuneDeck takes over (answer false to stop it), false when it lets go
 
         public Engine(IHardware hw, Store store)
@@ -168,11 +202,11 @@ namespace TuneDeck
         void RememberOriginal()
         {
             if (originalKnown) return;
-            oCpu = hw.ReadCpu(); oGpu = false; originalKnown = true; SaveOriginal();
+            oCpu = hw.ReadCpu(); oPower = hw.ReadPowerMode(); oGpu = false; originalKnown = true; SaveOriginal();
         }
         void SaveOriginal()                             // the GPU is only in here once TuneDeck is about to change it
         {
-            Disk.Write(store.PathOf("original.ini"), new[] { "cpu=" + oCpu, "gpu=" + (oGpu ? oCore + "," + oMemory : "") });
+            Disk.Write(store.PathOf("original.ini"), new[] { "cpu=" + oCpu, "gpu=" + (oGpu ? oCore + "," + oMemory : ""), "power=" + oPower });
         }
         void LoadOriginal()
         {
@@ -180,7 +214,7 @@ namespace TuneDeck
             {
                 var d = File.ReadAllLines(store.PathOf("original.ini")).Select(l => l.Split(new[] { '=' }, 2)).ToDictionary(x => x[0], x => x[1]);
                 oCpu = CpuPower.Parse(d["cpu"]); var g = d["gpu"].Split(','); oGpu = g.Length == 2; if (oGpu) { oCore = int.Parse(g[0]); oMemory = int.Parse(g[1]); }
-                originalKnown = oCpu != null;
+                originalKnown = oCpu != null; string pm; oPower = d.TryGetValue("power", out pm) && pm != "" ? pm : null;
             }
             catch (Exception) { originalKnown = false; }
         }
@@ -215,11 +249,9 @@ namespace TuneDeck
         {
             var p = Active; var bad = new List<string>();
             int mode = p.Mode; bool handBack = ourFans && !p.OwnFans, setMode = all || mode != usedMode || handBack;
-            if (setMode) { usedMode = mode; if (!hw.SetMode(mode)) { bad.Add("the laptop refused the ASUS mode"); if (handBack && hw.Fans == FanKind.Speed) { hw.SetFanSpeed(0, 100); hw.SetFanSpeed(1, 100); } } }
-            var c = CpuPower.Same(p.Boost, p.Epp, p.MaxMhz);
-            if (c.BoostAc < 0) { c.BoostAc = oCpu.BoostAc; c.BoostDc = oCpu.BoostDc; }
-            if (c.EppAc < 0) { c.EppAc = oCpu.EppAc; c.EppDc = oCpu.EppDc; }
-            if (all || c.ToString() != usedCpu) { usedCpu = c.ToString(); if (!hw.WriteCpu(c)) { usedCpu = null; bad.Add("Windows refused the CPU settings"); } }
+            if (setMode) { usedMode = mode; if (!hw.SetMode(mode)) { bad.Add(hw.AsusModes ? "the laptop refused the ASUS mode" : "Windows refused the power mode"); if (handBack && hw.Fans == FanKind.Speed) { hw.SetFanSpeed(0, 100); hw.SetFanSpeed(1, 100); } } }
+            if (all) { cpuHeat.Reset(); gpuHeat.Reset(); usedCpu = null; }
+            if (!SendCpu()) bad.Add("Windows refused the CPU settings");
             string g = gpuAllowed && p.TouchesGpu ? p.GpuKey : "normal";
             if (all || g != usedGpu) { string e = SendGpu(); usedGpu = e == null ? g : null; if (e != null) bad.Add(e); }
             gpuOk = usedGpu == p.GpuKey;
@@ -228,16 +260,25 @@ namespace TuneDeck
             if (fresh) { foreach (var f in fans) { f.Level = -1; f.Held = -1; f.Sent = -1; f.SinceSent = 1000; } noSensor = refused = 0; }
             ourFans = p.OwnFans;
             if (p.OwnFans && hw.Fans == FanKind.Curve && !(hw.SetFanCurve(0, p.Fans[0]) & hw.SetFanCurve(1, p.Fans[1]))) { p.OwnFans = ourFans = false; hw.SetMode(mode); bad.Add("the laptop refused the fan curve"); }
-            else if (p.OwnFans && hw.Fans == FanKind.None) { p.OwnFans = ourFans = false; bad.Add("this model has no fan control"); }
+            else if (hw.Fans == FanKind.None) p.OwnFans = ourFans = false;
             else if (p.OwnFans && hw.Fans == FanKind.Speed && fresh) { Fans(0); foreach (var f in fans) f.SinceSent = 27; }      // sent again 3 s later, in case the mode change was still settling
             return bad;
         }
 
+        static int Lower(int a, int b) { return a == 0 ? b : b == 0 ? a : Math.Min(a, b); }         // of two limits, where 0 = none
+        bool SendCpu()
+        {
+            var c = CpuPower.Same(Active.Boost, Active.Epp, Lower(Active.MaxMhz, cpuHeat.Cap));
+            if (c.BoostAc < 0) { c.BoostAc = oCpu.BoostAc; c.BoostDc = oCpu.BoostDc; }
+            if (c.EppAc < 0) { c.EppAc = oCpu.EppAc; c.EppDc = oCpu.EppDc; c.Epp1Ac = oCpu.Epp1Ac; c.Epp1Dc = oCpu.Epp1Dc; }
+            if (c.ToString() == usedCpu) return true;
+            bool ok = hw.WriteCpu(c); usedCpu = ok ? c.ToString() : null; return ok;
+        }
         string SendGpu()                                        // null = fine
         {
-            bool own = gpuAllowed && Active.TouchesGpu; if (!own && !oGpu) return null;
+            bool own = gpuAllowed && Active.TouchesGpu; if (!own && !oGpu && gpuHeat.Cap == 0) return null;
             if (!oGpu) { oGpu = hw.HasNvidia && hw.ReadGpu(out oCore, out oMemory); if (!oGpu) return "the NVIDIA GPU doesn't answer"; SaveOriginal(); }
-            string e = hw.WriteGpu(own ? Active.GpuCore : oCore, own ? Active.GpuMemory : oMemory) ?? hw.WriteGpuLimit(own ? Active.GpuLimit : 0);
+            string e = hw.WriteGpu(own ? Active.GpuCore : oCore, own ? Active.GpuMemory : oMemory) ?? hw.WriteGpuLimit(Lower(own ? Active.GpuLimit : 0, gpuHeat.Cap));
             return own || hw.Admin ? e : null;
         }
 
@@ -262,17 +303,17 @@ namespace TuneDeck
         {
             lock (gate)
             {
-                keepLeft = 0; ourFans = gpuSlept = false; bool had = Active != null; Active = null;
+                keepLeft = 0; ourFans = gpuSlept = false; cpuHeat.Reset(); gpuHeat.Reset(); usedCpu = usedGpu = null; bool had = Active != null; Active = null;
                 if (!originalKnown) return;
-                bool ok = GiveBack(hw, oCpu, oGpu, oCore, oMemory);
+                bool ok = GiveBack(hw, oPower, oCpu, oGpu, oCore, oMemory);
                 if (ok) { Flag(false); originalKnown = oGpu = false; Say(why, false); } else Say(why + " Some settings could not be put back. Restarting the laptop resets them.", true);
                 if (had && ok) OnControl(false);          // otherwise the helper stays, and tries again when TuneDeck closes
             }
         }
 
-        static bool GiveBack(IHardware hw, CpuPower cpu, bool gpu, int core, int memory)
+        static bool GiveBack(IHardware hw, string power, CpuPower cpu, bool gpu, int core, int memory)
         {
-            bool fansOk = hw.SetMode(0);
+            bool fansOk = hw.AsusModes ? hw.SetMode(0) : power == null || hw.WritePowerMode(power);
             if (!fansOk && hw.Fans == FanKind.Speed) { hw.SetFanSpeed(0, 100); hw.SetFanSpeed(1, 100); }        // loud beats hot
             bool ok = fansOk & hw.WriteCpu(cpu);
             if (gpu) { string a = hw.WriteGpu(core, memory), b = hw.WriteGpuLimit(0); ok &= a == null && b == null; }
@@ -302,6 +343,8 @@ namespace TuneDeck
                 if (GpuTemp >= Limits.GpuTooHot && Active.TouchesGpu) { if (++hotGpu >= 3) { keepLeft = 0; Both(x => x.NormalGpu()); Use(false); Say("The GPU reached " + GpuTemp + "\u00B0C, so its clocks went back to normal.", true); } } else hotGpu = 0;
                 bool asleep = hw.GpuAsleep; if (gpuSlept && !asleep && usedGpu != "normal") SendGpu();      // in case its clocks were lost while it slept
                 gpuSlept = asleep;
+                if (cpuHeat.Step(seconds, CpuTemp, Active.CpuHeat, delegate { int use, mhz; hw.CpuLive(out use, out mhz); return mhz; })) SendCpu();
+                if (hw.Admin && !asleep && gpuHeat.Step(seconds, GpuTemp, Active.GpuHeat, hw.GpuClock)) SendGpu();
                 if (Active.OwnFans && hw.Fans == FanKind.Speed) Fans(seconds);
             }
         }

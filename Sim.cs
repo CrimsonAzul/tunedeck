@@ -12,8 +12,8 @@ namespace TuneDeck
         public double Cpu = 62, Gpu = 55, CpuLoad = 0.45, GpuLoad = 0.55;
         public readonly double[] Fan = { 40, 40 };             // what the fans really do, in %
         public bool LaptopFans = true;                         // true = the laptop runs its own fans
-        public int ModeNow = 0, Core, Memory, Limit; public CpuPower Plan = new CpuPower { BoostAc = 0, BoostDc = 0, EppAc = 33, EppDc = 50, MaxAc = 0, MaxDc = 0 };
-        public bool IsAdmin = true, Battery, DeadSensors, RefuseFans, RefuseMode, RefuseCurve, RefuseGpu, GpuGone; public bool GpuAsleep { get; set; } public int ModeWrites;
+        public int ModeNow = 0, Core, Memory, Limit; public CpuPower Plan = new CpuPower { BoostAc = 0, BoostDc = 0, EppAc = 33, EppDc = 50, MaxAc = 0, MaxDc = 0, Epp1Ac = 33, Epp1Dc = 50, Max1Ac = 0, Max1Dc = 0 };
+        public bool IsAdmin = true, Battery, DeadSensors, RefuseFans, RefuseMode, RefuseCurve, RefuseGpu, GpuGone; public bool GpuAsleep { get; set; } public int ModeWrites, CpuWrites; public string PowerMode; public double Zone = 1;       // PowerMode: set = a laptop without ASUS modes
         public FanKind Kind = FanKind.Speed; public int FanWrites;
         readonly string file;                                  // so a second process can see, and undo, what the first one did
 
@@ -21,15 +21,16 @@ namespace TuneDeck
         {
             this.file = file; if (file == null || !File.Exists(file)) return;
             var d = File.ReadAllLines(file).Select(l => l.Split('=')).ToDictionary(x => x[0], x => x[1]);
-            ModeNow = int.Parse(d["mode"]); Plan = CpuPower.Parse(d["cpu"]); Core = int.Parse(d["core"]); Memory = int.Parse(d["memory"]); Limit = int.Parse(d["limit"]); LaptopFans = d["fans"] == "laptop";
+            ModeNow = int.Parse(d["mode"]); Plan = CpuPower.Parse(d["cpu"]); Core = int.Parse(d["core"]); Memory = int.Parse(d["memory"]); Limit = int.Parse(d["limit"]); LaptopFans = d["fans"] == "laptop"; if (d.ContainsKey("power")) PowerMode = d["power"];
         }
-        void Save() { if (file != null) File.WriteAllLines(file, new[] { "mode=" + ModeNow, "cpu=" + Plan, "core=" + Core, "memory=" + Memory, "limit=" + Limit, "fans=" + (LaptopFans ? "laptop" : "tunedeck") }); }
-        public string State() { return ModeNow + " | " + Plan + " | " + Core + "," + Memory + "," + Limit + " | " + (LaptopFans ? "laptop fans" : "own fans"); }
+        void Save() { if (file != null) File.WriteAllLines(file, new[] { "mode=" + ModeNow, "cpu=" + Plan, "core=" + Core, "memory=" + Memory, "limit=" + Limit, "fans=" + (LaptopFans ? "laptop" : "tunedeck") }.Concat(PowerMode == null ? new string[0] : new[] { "power=" + PowerMode })); }
+        public string State() { return ModeNow + " | " + Plan + " | " + Core + "," + Memory + "," + Limit + " | " + (LaptopFans ? "laptop fans" : "own fans") + (PowerMode == null ? "" : " | " + PowerMode); }
 
         public void Step(double s)
         {
             if (LaptopFans) { Fan[0] = Math.Max(20, Math.Min(100, (Cpu - 35) * 1.5)); Fan[1] = Math.Max(20, Math.Min(100, (Gpu - 35) * 1.7)); }
-            double c = 40 + CpuLoad * (Plan.BoostAc > 0 ? 90 : 62) * (1.15 - 0.5 * Fan[0] / 100), g = 38 + GpuLoad * (70 + Core * 0.03) * (1.15 - 0.5 * Fan[1] / 100), k = 1 - Math.Exp(-s / 10);
+            double speed = Plan.BoostAc > 0 ? 4300 : 3200, now = Plan.MaxAc > 0 ? Math.Min(speed, Plan.MaxAc) : speed, gpuNow = Math.Min(Limit > 0 ? Limit : 9999, 1700 + Core) / 1700.0;
+            double c = 40 + CpuLoad * (Plan.BoostAc > 0 ? 90 : 62) * Math.Pow(now / speed, 1.6) * (1.15 - 0.5 * Fan[0] / 100), g = 38 + GpuLoad * 70 * Math.Pow(gpuNow, 1.6) * (1.15 - 0.5 * Fan[1] / 100), k = 1 - Math.Exp(-s / 10);
             Cpu += (c - Cpu) * k; Gpu += (g - Gpu) * k;
         }
 
@@ -41,11 +42,15 @@ namespace TuneDeck
         public int CpuTemp() { return DeadSensors ? -1 : (int)Cpu; }
         public int GpuTemp() { return DeadSensors || GpuAsleep ? -1 : (int)Gpu; }
         public int FanRpm(int fan) { return (int)(Fan[fan] * 0.6) * 100; }
-        public bool SetMode(int mode) { if (RefuseMode) return false; ModeWrites++; ModeNow = mode; LaptopFans = true; Save(); return true; }
+        public bool AsusModes { get { return PowerMode == null; } }
+        public string ReadPowerMode() { return PowerMode; }
+        public bool WritePowerMode(string mode) { PowerMode = mode; Save(); return true; }
+        public int GpuClock() { return Math.Min(Limit > 0 ? Limit : 9999, 1700 + Core); }
+        public bool SetMode(int mode) { if (RefuseMode) return false; if (PowerMode != null) return WritePowerMode("mode" + mode); ModeWrites++; ModeNow = mode; LaptopFans = true; Save(); return true; }
         public bool SetFanSpeed(int fan, int percent) { if (RefuseFans) return false; bool first = LaptopFans; LaptopFans = false; Fan[fan] = percent; FanWrites++; if (first) Save(); return true; }
         public bool SetFanCurve(int fan, Curve c) { if (RefuseCurve) return false; LaptopFans = false; Save(); return true; }
         public CpuPower ReadCpu() { return CpuPower.Parse(Plan.ToString()); }
-        public bool WriteCpu(CpuPower p) { Plan = CpuPower.Parse(p.ToString()); Save(); return true; }
+        public bool WriteCpu(CpuPower p) { CpuWrites++; Plan = CpuPower.Parse(p.ToString()); Save(); return true; }
         public bool ReadGpu(out int core, out int memory) { if (!GpuGone) GpuAsleep = false; core = Core; memory = Memory; return !GpuGone; }
         public string WriteGpu(int core, int memory)
         {

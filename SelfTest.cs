@@ -28,9 +28,53 @@ namespace TuneDeck
         {
             root = Path.GetFullPath(a[0]); Directory.CreateDirectory(root);
             if (a.Length > 1 && a[1] == "real") { RealLook(); File.WriteAllLines(Path.Combine(root, "result.txt"), log); return bad; }
-            foreach (var t in new Action[] { Curves, Files, OnOff, FollowsCurve, NoHunting, Edits, Hot, Sensors, Refusals, Keep, Admin, Sleeping, Crash, Shutdown, Rules, Last, CurveLaptops, WindowTest })
+            string part = a.Length > 1 ? a[1] : "";          // "engine" or "window" runs only that half, so both can run side by side
+            foreach (var t in part == "window" ? new Action[] { WindowTest, NoFansWindow, SettingsWindow } : new Action[] { Interfering, HeatLimits, NoFans, Updates, Curves, Files, OnOff, FollowsCurve, NoHunting, Edits, Hot, Sensors, Refusals, Keep, Admin, Sleeping, Crash, Shutdown, Rules, Last, CurveLaptops }.Concat(part == "engine" ? new Action[0] : new Action[] { WindowTest, NoFansWindow, SettingsWindow }))
                 try { t(); } catch (Exception e) { Check(t.Method.Name + " crashed: " + e, false); }
             log.Add((log.Count - bad) + " passed, " + bad + " failed"); File.WriteAllLines(Path.Combine(root, "result.txt"), log); return bad;
+        }
+
+        static SimSystem Nobody() { var s = new SimSystem((x, y) => 0); s.Open.Clear(); s.Services.Clear(); return s; }
+        static SimSystem Crowd(Store store) { return new SimSystem((s, what) => what == "--clear" ? new Rivals(s, store).ClearHere() : new Rivals(s, store).RestoreHere()); }
+
+        static void Interfering()
+        {
+            var store = new Store(Dir("rivals")); var sys = Crowd(store); var r = new Rivals(sys, store); sys.Open.Add("notepad.exe"); sys.Services["Spooler"] = new[] { 2, 1 };
+            var found = r.Look(sys.Programs()); Check("finds Armoury Crate, ASUS Optimization and G-Helper", string.Join(",", found.Select(f => f.Who.Name)) == "Armoury Crate,ASUS Optimization,G-Helper" && found.All(f => f.Running), string.Join(",", found.Select(f => f.Who.Name)));
+            sys.SaysNo = true; string no = r.Clear(); Check("saying no to Windows leaves the services alone, and says so", no != null && no.Contains("permission") && sys.ServiceRuns("ArmouryCrateService") && !r.CanRestore, no);
+            sys.SaysNo = false; int before = sys.Asked; Check("closing them all works, with one question", r.Clear() == null && sys.Asked == before + 1 && r.Look(sys.Programs()).Count == 0, sys.Asked - before); Check("other programs and services are left alone", sys.Open.SetEquals(new[] { "notepad.exe" }) && sys.ServiceRuns("Spooler") && sys.ServiceStart("Spooler") == 2);
+            Check("ASUS's services are off for good", sys.ServiceStart("ArmouryCrateService") == 4 && !sys.ServiceRuns("ArmouryCrateService")); Check("and can be turned back on exactly as they were", r.CanRestore && r.Restore() == null && sys.ServiceStart("ArmouryCrateService") == 2 && sys.ServiceRuns("ASUSOptimization") && !r.CanRestore);
+            sys.Services.Clear(); sys.Open.Add("ghelper.exe"); before = sys.Asked; Check("a plain program needs no permission", r.Clear() == null && sys.Asked == before && !r.CanRestore);
+            sys.Services["ArmouryCrateService"] = new[] { 4, 0 }; sys.Services["Spooler"] = new[] { 4, 0 }; File.WriteAllLines(store.PathOf("services.ini"), new[] { "Spooler=2,1", "ArmouryCrateService=2,1", "evil", "ArmouryCrateService=9,9" }); r.Restore(); Check("a tampered file can't switch on other services", sys.ServiceStart("Spooler") == 4 && sys.ServiceStart("ArmouryCrateService") == 2);
+        }
+
+        static void HeatLimits()
+        {
+            var k = New(); k.Hw.Kind = FanKind.None; k.Hw.CpuLoad = 1; k.Hw.GpuLoad = 1; string was = k.Hw.State(); var p = new Profile { Name = "Cool", Boost = 2, CpuHeat = 80, GpuHeat = 70 }; k.E.Apply(p, true); Run(k, 120);
+            double top = 0, low = 200, gtop = 0; int writes = k.Hw.CpuWrites; for (int i = 0; i < 300; i++) { Run(k, 1); top = Math.Max(top, k.Hw.Cpu); low = Math.Min(low, k.Hw.Cpu); gtop = Math.Max(gtop, k.Hw.Gpu); }
+            var free = New(); free.Hw.CpuLoad = free.Hw.GpuLoad = 1; free.Hw.Kind = FanKind.None; free.E.Apply(new Profile { Boost = 2 }, true); Run(free, 200); Check("(without a limit it gets hotter)", free.Hw.Cpu > 90 && free.Hw.Gpu > 75, free.Hw.Cpu + " " + free.Hw.Gpu);
+            Check("a hard-working CPU stays under 80, without being slowed more than needed", top <= 81.5 && low >= 75, low.ToString("0.0") + " to " + top.ToString("0.0") + " at " + k.E.CpuCap); Check("and the GPU under 70", gtop <= 71.5 && k.E.GpuCap > 900, gtop.ToString("0.0") + " at " + k.E.GpuCap); Check("it settles instead of changing all the time", k.Hw.CpuWrites - writes <= 45, k.Hw.CpuWrites - writes + " changes in 5 minutes");
+            k.Hw.CpuLoad = k.Hw.GpuLoad = 0.2; Run(k, 240); Check("when it cools down, full speed comes back", k.E.CpuCap == 0 && k.Hw.Plan.MaxAc == 0 && k.E.GpuCap == 0 && k.Hw.Limit == 0, k.E.CpuCap + " " + k.E.GpuCap);
+            k.Hw.CpuLoad = k.Hw.GpuLoad = 1; Run(k, 60); Check("(slowed again)", k.E.CpuCap > 0 && k.E.GpuCap > 0); p.CpuHeat = p.GpuHeat = 0; k.E.Apply(p, true); Run(k, 2); Check("switching the limit off gives the speed back at once", k.Hw.Plan.MaxAc == 0 && k.Hw.Limit == 0, k.Hw.State());
+            p.CpuHeat = 70; p.MaxMhz = 3000; k.E.Apply(p, true); Run(k, 100); Check("works together with a CPU speed limit", k.Hw.Plan.MaxAc > 0 && k.Hw.Plan.MaxAc <= 3000 && k.Hw.Plan.Max1Ac == k.Hw.Plan.MaxAc, k.Hw.Plan.MaxAc); k.E.Release("off"); Check("and Off still restores everything", k.Hw.State() == was, k.Hw.State());
+            k = New(); k.Hw.IsAdmin = false; k.Hw.GpuLoad = 1; k.E.Apply(new Profile { GpuHeat = 60 }, true); Run(k, 60); Check("without admin the GPU is left alone", k.Hw.Limit == 0 && k.E.GpuCap == 0); k = New(); k.E.Apply(new Profile { CpuHeat = 60 }, true); k.Hw.DeadSensors = true; Run(k, 30); Check("no temperature, no guessing", k.E.CpuCap == 0);
+        }
+
+        static void NoFans()
+        {
+            var d = Dir("nofans"); string file = Path.Combine(d, "sim.ini"); var hw = new SimHardware(file) { Kind = FanKind.None, PowerMode = "mine" }; var s = new Store(d); s.FitTo(hw); Check("a laptop without fan control starts with temperature limits instead", s.Profiles.All(p => !p.OwnFans) && s.Find("Balanced").CpuHeat == 85);
+            string was = hw.State(); var e = new Engine(hw, s); e.Apply(s.Find("Quiet"), true); Check("no ASUS modes: Windows' power mode is used, without complaints", hw.PowerMode == "mode2" && !e.Warning, hw.PowerMode + " " + e.Message); e.Release("off"); Check("and put back afterwards", hw.State() == was && !e.Warning, hw.State());
+            e.Apply(s.Find("Performance"), true); var after = new SimHardware(file) { Kind = FanKind.None }; Engine.Rescue(after, new Store(d)); Check("after a crash too", after.PowerMode == "mine", after.State()); var old = new Profile { Name = "Old", OwnFans = true }; e.Apply(old, true); Check("a profile with fan curves works there as well", !e.Warning && !e.Active.OwnFans, e.Message);
+            var ten = CpuPower.Parse("1,2,3,4,5,6,7,8,9,10"); Check("settings for two kinds of cores survive, and old files still load", ten.ToString() == "1,2,3,4,5,6,7,8,9,10" && CpuPower.Parse("0,0,33,50,0,0").Epp1Ac == -1);
+        }
+
+        static void Updates()
+        {
+            Func<string, string, string, string> rel = (tag, extra, asset) => "{\"tag_name\":\"" + tag + "\"," + extra + "\"body\":\"## New\\n- **Faster**\",\"assets\":[" + asset + "]}"; Func<string, string, string> file = (name, url) => "{\"name\":\"" + name + "\",\"size\":113152,\"digest\":\"sha256:ab\",\"browser_download_url\":\"" + url + "\"}"; string home = "https://github.com/CrimsonAzul/tunedeck/releases/download/";
+            Func<string, Updater.Release> read = json => Updater.Newest(json, "tunedeck", "TuneDeck.exe", "https://github.com"); string good = file("TuneDeck.exe", home + "v0.3.0/TuneDeck.exe");
+            var r = read("[" + rel("v0.2.0", "", good) + "," + rel("v0.10.1", "\"prerelease\":true,", good) + "," + rel("v0.9.0", "", good) + "]"); Check("picks the newest version, by number", r != null && r.Version == new Version(0, 10, 1) && r.Size == 113152 && r.Digest == "sha256:ab", r == null ? null : r.Version); Check("shows the notes as plain text", r.Notes == "New\r\n- Faster", r.Notes);
+            Check("ignores drafts", read("[" + rel("v9.0.0", "\"draft\":true,", good) + "]") == null); Check("ignores releases without the program", read("[" + rel("v9.0.0", "", file("Other.exe", home + "x/Other.exe")) + "]") == null && read("[" + rel("v9.0.0", "", "") + "]") == null); Check("ignores downloads from anywhere else", read("[" + rel("v9.0.0", "", file("TuneDeck.exe", "https://evil.example/TuneDeck.exe")) + "]") == null && read("[" + rel("v9.0.0", "", file("TuneDeck.exe", "https://github.com/someone/tunedeck/releases/download/v9/TuneDeck.exe")) + "]") == null);
+            Check("ignores odd version names and empty answers", read("[" + rel("latest", "", good) + "]") == null && read("[]") == null && read("{\"message\":\"rate limit\"}") == null);
         }
 
         static void Curves()
@@ -147,9 +191,9 @@ namespace TuneDeck
 
         static void Last()
         {
-            var d = Dir("last"); var hw = new SimHardware(null); var s = new Store(d); var h = new Host(hw, s, d, false, false); h.Start(); h.Turn(s.Find("Quiet")); Thread.Sleep(600); Check("(on)", h.Engine.Active != null); h.Quit(); Check("(quit)", hw.LaptopFans);
-            s = new Store(d); h = new Host(hw, s, d, false, false); h.Start(); h.TurnOnLast(); Thread.Sleep(600); Check("the last profile comes back at the next start", h.Engine.Active != null && h.Engine.Active.Name == "Quiet" && !hw.LaptopFans); h.Off(); Thread.Sleep(300); h.Quit();
-            s = new Store(d); h = new Host(hw, s, d, false, false); h.Start(); h.TurnOnLast(); Thread.Sleep(600); Check("but not after choosing Off", h.Engine.Active == null && hw.LaptopFans); h.Quit();
+            var d = Dir("last"); var hw = new SimHardware(null); var s = new Store(d); var h = new Host(hw, s, d, false, false, Nobody()); h.Start(); h.Turn(s.Find("Quiet")); Thread.Sleep(600); Check("(on)", h.Engine.Active != null); h.Quit(); Check("(quit)", hw.LaptopFans);
+            s = new Store(d); h = new Host(hw, s, d, false, false, Nobody()); h.Start(); h.TurnOnLast(); Thread.Sleep(600); Check("the last profile comes back at the next start", h.Engine.Active != null && h.Engine.Active.Name == "Quiet" && !hw.LaptopFans); h.Off(); Thread.Sleep(300); h.Quit();
+            s = new Store(d); h = new Host(hw, s, d, false, false, Nobody()); h.Start(); h.TurnOnLast(); Thread.Sleep(600); Check("but not after choosing Off", h.Engine.Active == null && hw.LaptopFans); h.Quit();
         }
 
         static void Rules()
@@ -175,8 +219,10 @@ namespace TuneDeck
         // "test.exe <folder> real": opens the window on the real laptop with everything off. Only reads.
         static void RealLook()
         {
-            var d = Dir("real"); var hw = new RealHardware(); var store = new Store(d); var host = new Host(hw, store, d, false, false); string cpu = hw.ReadCpu().ToString(); int c0, m0, c1, m1; bool g = hw.ReadGpu(out c0, out m0);
+            var d = Dir("real"); var hw = new RealHardware(); var store = new Store(d); var host = new Host(hw, store, d, false, false, Nobody()); string cpu = hw.ReadCpu().ToString(); int c0, m0, c1, m1; bool g = hw.ReadGpu(out c0, out m0);
             log.Add("model " + hw.Model + " | fans " + hw.Fans + " | NVIDIA " + hw.HasNvidia + " max " + hw.GpuMaxClock + " | admin " + hw.Admin + "  | cpu plan " + cpu + " | GPU offsets " + (g ? c0 + "," + m0 : "unreadable") + " | on battery " + hw.OnBattery());
+            var zone = typeof(RealHardware).GetMethod("ZoneTemp", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance); for (int i = 0; i < 4; i++) { log.Add("ASUS CPU sensor " + hw.CpuTemp() + ", Windows' own " + zone.Invoke(hw, null)); Thread.Sleep(1100); }
+            var sys = new RealSystem(hw.Admin, d); foreach (var k in Rivals.Known.SelectMany(k => k.Services)) log.Add("service " + k + ": start " + sys.ServiceStart(k) + ", running " + sys.ServiceRuns(k)); log.Add("interfering now: " + string.Join(", ", new Rivals(sys, store).Look(sys.Programs()).Select(f => f.Who.Name + (f.Running ? " (running)" : ""))) + "."); log.Add("ASUS modes " + hw.AsusModes + ", Windows power mode to restore: " + (hw.ReadPowerMode() ?? "none, not used"));
             host.Start(); var deck = new Deck(host); deck.Build(); var w = deck.View; w.WindowStartupLocation = WindowStartupLocation.Manual; w.Left = -9000; w.Top = 0; w.ShowInTaskbar = false; w.ShowActivated = false; w.Show();
             for (int i = 0; i < 5; i++) { Pump(2000); var l = host.Now; log.Add(string.Format("CPU {0} C {1}% {2} MHz | GPU {3} C (nvml {4}) {5}% {6} MHz mem {7} {8:0.0} W reasons 0x{9:X} | fans {10} {11}", l.CpuTemp, l.CpuUse, l.CpuMhz, l.GpuTemp, l.Gpu.Temp, l.Gpu.Use, l.Gpu.Clock, l.Gpu.Memory, l.Gpu.Watts, l.Gpu.Limits, l.Rpm[0], l.Rpm[1])); }
             Shot(w, "real.png"); w.Close(); hw.ReadGpu(out c1, out m1); Check("nothing on the laptop changed", host.Engine.Active == null && hw.ReadCpu().ToString() == cpu && c0 == c1 && m0 == m1);
@@ -184,7 +230,7 @@ namespace TuneDeck
 
         static void WindowTest()
         {
-            var d = Dir("window"); var hw = new SimHardware(null); var store = new Store(d); var host = new Host(hw, store, d, false, false); host.Start(); var deck = new Deck(host);
+            var d = Dir("window"); var hw = new SimHardware(null); var store = new Store(d); var host = new Host(hw, store, d, false, false, Nobody()); host.Start(); var deck = new Deck(host);
             deck.Build(); var w = deck.View; w.WindowStartupLocation = WindowStartupLocation.Manual; w.Left = -9000; w.Top = 0; w.ShowInTaskbar = false; w.ShowActivated = false; w.Show(); Pump(2500);
             Check("live values arrive", G<TextBlock>(deck, "CpuBig").Text.Contains("\u00B0") && G<TextBlock>(deck, "GpuSub").Text.Contains("W"), G<TextBlock>(deck, "GpuSub").Text); Check("opening the window changes nothing", hw.LaptopFans && hw.ModeNow == 0); Shot(w, "1-off.png");
             var list = G<ListBox>(deck, "List"); var bar = G<TextBlock>(deck, "BarText"); Check("starts on Off, with the rest greyed out", list.SelectedIndex == 0 && !G<FrameworkElement>(deck, "Body").IsEnabled && G<TextBox>(deck, "Title").Text == "Off");
@@ -198,6 +244,24 @@ namespace TuneDeck
             hw.IsAdmin = false; G<Slider>(deck, "Core").Value = 30; Pump(1500); Check("asks for admin when needed", (string)G<Button>(deck, "BarA").Content == "Restart as administrator" && hw.Core == 0, bar.Text); w.Width = 980; w.Height = 660; lock (store) store.Rules["game:robloxplayerbeta.exe"] = "New profile"; Pump(700); Shot(w, "4-small-admin.png"); lock (store) store.Rules.Clear();
             list.SelectedIndex = 0; Pump(1500); Check("Off gives everything back", host.Engine.Active == null && hw.LaptopFans && hw.ModeNow == 0 && bar.Text.StartsWith("Off"), bar.Text); Shot(w, "5-off.png"); list.SelectedIndex = 1; Pump(1200);
             w.Close(); Check("closing the window leaves the program running", deck.View == null && !host.WindowOpen); host.Quit(); Check("quitting gives everything back", hw.LaptopFans && hw.ModeNow == 0 && hw.Plan.BoostAc == 0, hw.State());
+        }
+
+        static Deck Open(Host host) { var deck = new Deck(host); deck.Build(); var w = deck.View; w.WindowStartupLocation = WindowStartupLocation.Manual; w.Left = -9000; w.Top = 0; w.ShowInTaskbar = false; w.ShowActivated = false; w.Show(); return deck; }
+
+        static void NoFansWindow()
+        {
+            var d = Dir("nofanswindow"); var hw = new SimHardware(null) { Kind = FanKind.None, PowerMode = "mine", CpuLoad = 1, GpuLoad = 0.9 }; var store = new Store(d); store.FitTo(hw); var host = new Host(hw, store, d, false, false, Nobody()); host.Start(); var deck = Open(host); G<ListBox>(deck, "List").SelectedIndex = 2; Pump(1500);
+            Check("no fan control: the temperature limit takes its place", !G<RadioButton>(deck, "TabFans").IsVisible && G<FrameworkElement>(deck, "HeatView").IsVisible && !G<FrameworkElement>(deck, "FanView").IsVisible && G<TextBlock>(deck, "ModeText").Text == "Windows power mode"); G<Slider>(deck, "CpuHeat").Value = 70; Pump(9000);
+            Check("the slider works, and it says what it's doing", host.Engine.Active.CpuHeat == 70 && host.Engine.CpuCap > 0 && G<TextBlock>(deck, "HeatText").Text.StartsWith("Holding the CPU"), G<TextBlock>(deck, "HeatText").Text); Check("and it's saved", new Store(d).Find("Balanced").CpuHeat == 70); Shot(deck.View, "6-nofans.png"); deck.View.Close(); host.Quit(); Check("quitting gives it all back", hw.PowerMode == "mine" && hw.Plan.MaxAc == 0, hw.State());
+        }
+
+        static void SettingsWindow()
+        {
+            var d = Dir("settingswindow"); var hw = new SimHardware(null); var store = new Store(d); var sys = Crowd(store); var host = new Host(hw, store, d, false, false, sys); host.Start(); var deck = Open(host); Pump(5000); var bar = G<TextBlock>(deck, "BarText");
+            Check("warns about programs that interfere", bar.Text.StartsWith("Armoury Crate, ASUS Optimization and G-Helper are running too"), bar.Text); Shot(deck.View, "7-rivals.png"); Click(G<Button>(deck, "BarB")); Pump(300); Check("Details opens the Settings page", G<FrameworkElement>(deck, "SettingsView").IsVisible && !G<FrameworkElement>(deck, "MainView").IsVisible && G<StackPanel>(deck, "Others").Children.Count == 3); Shot(deck.View, "8-settings.png");
+            Click(G<Button>(deck, "ClearAll")); Pump(1000); Check("one click closes them all", sys.Open.Count == 0 && !sys.ServiceRuns("ArmouryCrateService") && G<TextBlock>(deck, "ClearText").Text == "They're closed." && !G<Button>(deck, "ClearAll").IsVisible, G<TextBlock>(deck, "ClearText").Text); Click(G<Button>(deck, "RestoreServices")); Pump(1000); Check("and the services can come back", sys.ServiceRuns("ArmouryCrateService") && !G<Button>(deck, "RestoreServices").IsVisible);
+            var auto = G<CheckBox>(deck, "AutoClose"); auto.IsChecked = true; Click(auto); Pump(1000); Check("the switch is saved", new Store(d).Options.ContainsKey("autoclose")); Click(G<Button>(deck, "CloseSettings")); sys.Open.Add("ghelper.exe"); Pump(4500); Check("nothing is closed while TuneDeck is off", sys.Open.Contains("ghelper.exe")); G<ListBox>(deck, "List").SelectedIndex = 1; Pump(5000); Check("with a profile on, it closes them by itself, but not the services", !sys.Open.Contains("ghelper.exe") && sys.ServiceRuns("ArmouryCrateService"));
+            G<RadioButton>(deck, "TabHeat").IsChecked = true; Pump(200); Check("laptops with fan control get the temperature limit too", G<FrameworkElement>(deck, "HeatView").IsVisible && !G<CheckBox>(deck, "OwnFans").IsVisible); deck.View.Close(); host.Quit();
         }
     }
 }
