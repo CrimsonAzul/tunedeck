@@ -1,0 +1,7 @@
+*.exe
+profiles.ini
+original.ini
+*.flag
+*.new
+errors.log
+test-output/

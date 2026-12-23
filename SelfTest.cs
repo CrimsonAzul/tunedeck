@@ -1,0 +1,203 @@
+// Tests for TuneDeck, all on the simulated laptop. Build with:  build.ps1 -Out test.exe -Extra SelfTest.cs     Run:  test.exe <empty folder>
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace TuneDeck
+{
+    static class SelfTest
+    {
+        static readonly List<string> log = new List<string>(); static int bad; static string root;
+        static void Check(string what, bool ok, object got = null) { log.Add((ok ? "ok    " : "FAIL  ") + what + (ok || got == null ? "" : "   got: " + got)); if (!ok) bad++; }
+        static string Dir(string n) { var d = Path.Combine(root, n); if (Directory.Exists(d)) Directory.Delete(d, true); Directory.CreateDirectory(d); return d; }
+        sealed class Kit { public SimHardware Hw; public Store Store; public Engine E; public string Dir; }
+        static int made;
+        static Kit New() { var d = Dir("t" + ++made); var k = new Kit { Dir = d, Hw = new SimHardware(null), Store = new Store(d) }; k.E = new Engine(k.Hw, k.Store); return k; }
+        static void Run(Kit k, double seconds) { for (double t = 0; t < seconds; t++) { k.Hw.Step(1); k.E.Tick(1); } }
+
+        [STAThread]
+        static int Main(string[] a)
+        {
+            root = Path.GetFullPath(a[0]); Directory.CreateDirectory(root);
+            if (a.Length > 1 && a[1] == "real") { RealLook(); File.WriteAllLines(Path.Combine(root, "result.txt"), log); return bad; }
+            foreach (var t in new Action[] { Curves, Files, OnOff, FollowsCurve, NoHunting, Edits, Hot, Sensors, Refusals, Keep, Admin, Sleeping, Crash, Shutdown, Rules, Last, CurveLaptops, WindowTest })
+                try { t(); } catch (Exception e) { Check(t.Method.Name + " crashed: " + e, false); }
+            log.Add((log.Count - bad) + " passed, " + bad + " failed"); File.WriteAllLines(Path.Combine(root, "result.txt"), log); return bad;
+        }
+
+        static void Curves()
+        {
+            var c = Curve.Parse("40:20,60:40,80:100");
+            Check("between two points it's a straight line", c.At(50) == 30 && c.At(70) == 70, c.At(50) + " " + c.At(70)); Check("below and above the ends it stays flat", c.At(10) == 20 && c.At(99) == 100);
+            Check("a falling curve is straightened", Curve.Parse("40:50,60:20,80:70").ToString() == "40:50,60:50,80:70"); Check("nonsense is refused", Curve.Parse("hello") == null && Curve.Parse("") == null && Curve.Parse("50:20") == null);
+            c.Move(1, 200, 90); Check("a point can't pass its neighbour", c.Points[1][0] == 78, c); c.Move(1, 60, 10); Check("pulling a point down takes the earlier ones along", c.ToString() == "40:10,60:10,80:100", c);
+            c.Move(0, 45, 60); Check("pushing a point up takes the later ones along", c.ToString() == "45:60,60:60,80:100", c); int i = c.Add(70); Check("a new point lands on the line", i == 2 && c.Points[2][1] == 80, c); Check("no two points on top of each other", c.Add(71) == -1);
+            Check("two points always remain", c.Remove(0) && c.Remove(0) && !c.Remove(0) && c.Points.Count == 2);
+            var zero = Curve.Parse("40:0,100:0"); Check("a 0% curve still cools when hot", zero.Safe(60) == 0 && zero.Safe(75) == 25 && zero.Safe(90) == 80 && zero.Safe(95) == 100);
+            var r = new Random(1); bool ok = true; for (int n = 0; n < 5000; n++) { var q = c.Copy(); if (r.Next(3) == 0) q.Add(r.Next(20, 110)); q.Move(r.Next(q.Points.Count), r.Next(-50, 200), r.Next(-50, 200)); for (int k = 1; k < q.Points.Count; k++) ok &= q.Points[k][0] > q.Points[k - 1][0] && q.Points[k][1] >= q.Points[k - 1][1]; ok &= q.Points.All(p => p[0] >= 30 && p[0] <= 100 && p[1] >= 0 && p[1] <= 100); c = q; }
+            Check("5000 random edits never make an invalid curve", ok, c);
+        }
+
+        static void Files()
+        {
+            var d = Dir("files"); var s = new Store(d); Check("starts with 3 profiles, no rules", s.Profiles.Count == 3 && s.Rules.Count == 0); Check("no starting profile overclocks", s.Profiles.All(p => !p.TouchesGpu));
+            var x = s.Profiles[1]; x.GpuCore = 70; x.GpuMemory = 235; x.Kept = x.GpuKey; x.MaxMhz = 3500; x.Fans[0].Move(0, 42, 33); s.Rules["game:roblox.exe"] = x.Name; s.Save(); s.Save();
+            var t = new Store(d); Check("everything survives saving", t.Profiles.Count == 3 && string.Join("|", t.Profiles[1].ToLines()) == string.Join("|", x.ToLines()) && t.Rules["game:roblox.exe"] == x.Name && !t.Profiles[1].NeedsConfirming);
+            var p2 = Profile.FromLines(new[] { "gpucore=9999", "gpumemory=-9999", "gpulimit=5", "maxmhz=banana", "cpufan=x", "mode=7" }); Check("a damaged file can't ask for wild values", p2.GpuCore == 0 && p2.GpuMemory == 0 && p2.GpuLimit == 0 && p2.MaxMhz == 0 && p2.Mode == 0 && p2.Fans[0] != null);
+        }
+
+        static void OnOff()
+        {
+            var k = New(); string was = k.Hw.State(); Run(k, 5); Check("does nothing until a profile is on", k.Hw.State() == was && k.Hw.FanWrites == 0);
+            k.E.Apply(k.Store.Find("Performance"), true); Check("turning on sets mode, CPU and fans", k.Hw.ModeNow == 1 && k.Hw.Plan.BoostAc == 2 && k.Hw.Plan.EppAc == 10 && !k.Hw.LaptopFans, k.Hw.State()); Check("and leaves a mark in case of a crash", File.Exists(k.Store.PathOf("in-control.flag")));
+            k.E.Release("off"); Check("Off means ASUS Balanced, also after Turbo", k.Hw.ModeNow == 0 && k.Hw.LaptopFans); k.E.Apply(k.Store.Find("Performance"), true);
+            k.E.Apply(k.Store.Find("Quiet"), true); k.E.Release("off"); Check("turning off restores everything exactly", k.Hw.State() == was, k.Hw.State()); Check("and clears the mark", !File.Exists(k.Store.PathOf("in-control.flag")));
+            var leave = new Profile { Name = "Leave" }; k.E.Apply(leave, true); Check("a new profile changes nothing by itself", k.Hw.State() == was, k.Hw.State()); k.E.Release("off");
+        }
+
+        static void FollowsCurve()
+        {
+            var k = New(); var p = k.Store.Find("Balanced"); p.BothFans = false; k.E.Apply(p, true); k.Hw.CpuLoad = 0.7; Run(k, 90);
+            Check("fan settles on the curve", Math.Abs(k.Hw.Fan[0] - p.Fans[0].Safe(k.Hw.CpuTemp())) <= 5, k.Hw.Fan[0] + "% at " + k.Hw.CpuTemp()); Check("each fan has its own speed", Math.Abs(k.Hw.Fan[0] - k.Hw.Fan[1]) > 1, k.Hw.Fan[0] + " " + k.Hw.Fan[1]);
+            p.BothFans = true; k.E.Apply(p, true); Run(k, 60); Check("'work together' runs both at the higher need", Math.Abs(k.Hw.Fan[0] - k.Hw.Fan[1]) <= 1, k.Hw.Fan[0] + " " + k.Hw.Fan[1]);
+            p.Fans[0] = Curve.Parse("40:0,100:0"); p.Fans[1] = Curve.Parse("40:0,100:0"); k.E.Apply(p, true); k.Hw.CpuLoad = 1; k.Hw.Plan.BoostAc = 2; double worst = Peak(k);
+            var own = New(); own.Hw.CpuLoad = 1; own.Hw.Plan.BoostAc = 2; double normal = Peak(own); Check("even a 0% curve at full load cools as well as the laptop's own control", k.Hw.Fan[0] == 100 && worst <= normal + 1, k.Hw.Fan[0] + "%, peak " + worst.ToString("0.0") + ", laptop alone " + normal.ToString("0.0"));
+        }
+
+        static double Peak(Kit k) { double worst = 0; for (int i = 0; i < 300; i++) { Run(k, 1); worst = Math.Max(worst, k.Hw.Cpu); } return worst; }
+
+        static void NoHunting()
+        {
+            var k = New(); k.E.Apply(k.Store.Find("Balanced"), true); Run(k, 60); int before = k.Hw.FanWrites; var r = new Random(2);
+            for (int i = 0; i < 120; i++) { k.Hw.Cpu = 70 + r.Next(-1, 2); k.Hw.Gpu = 60; k.E.Tick(1); } int n = k.Hw.FanWrites - before; Check("a wobbling temperature doesn't make the fans hunt", n <= 24, n + " changes in 2 minutes");
+            k.Hw.Cpu = 93; k.E.Tick(1); Check("a sudden spike gets full cooling at once", k.Hw.Fan[0] >= 95, k.Hw.Fan[0]);
+        }
+
+        static void Hot()
+        {
+            var k = New(); var p = k.Store.Find("Performance"); p.GpuCore = 100; p.Kept = p.GpuKey; k.E.Apply(p, false); Check("a confirmed overclock is applied", k.Hw.Core == 100, k.Hw.State());
+            k.Hw.Gpu = 91; k.E.Tick(1); k.Hw.Gpu = 91; k.E.Tick(1); Check("two hot readings aren't enough to panic", k.Hw.Core == 100); k.Hw.Gpu = 91; k.E.Tick(1); Check("a GPU that stays at 90+ loses its overclock", k.Hw.Core == 0 && k.E.Warning && k.E.Active != null, k.Hw.State()); Check("in the saved profile too, so it doesn't come straight back", !new Store(k.Dir).Find("Performance").TouchesGpu); k.E.Apply(k.Store.Find("Performance"), true); Check("and the next edit doesn't bring it back", k.Hw.Core == 0);
+        }
+
+        static void Sensors()
+        {
+            var k = New(); string was = k.Hw.State(); k.E.Apply(k.Store.Find("Quiet"), true); k.Hw.DeadSensors = true; for (int i = 0; i < 4; i++) k.E.Tick(1); Check("no temperature: fans go to 100%", k.Hw.Fan[0] == 100 && k.Hw.Fan[1] == 100, k.Hw.Fan[0]);
+            for (int i = 0; i < 8; i++) k.E.Tick(1); Check("still none: the laptop takes over again", k.E.Active == null && k.Hw.State() == was && k.E.Warning, k.Hw.State());
+        }
+
+        static void Refusals()
+        {
+            var k = New(); string was = k.Hw.State(); k.Hw.RefuseFans = true; k.E.Apply(k.Store.Find("Quiet"), true); Run(k, 5); Check("fans refused: gives control back and says so", k.E.Active == null && k.Hw.State() == was && k.E.Warning, k.E.Message);
+            k = New(); k.Hw.RefuseGpu = true; var p = k.Store.Find("Balanced"); p.GpuCore = 50; k.E.Apply(p, true); Check("GPU refused: the rest works, and it says so", k.E.Active != null && !k.E.Waiting && k.E.Message.Contains("refused"), k.E.Message);
+            k = New(); k.E.Apply(k.Store.Find("Quiet"), true); k.Hw.RefuseMode = true; k.E.Release("off"); Check("can't give the fans back: loud, not hot", k.Hw.Fan[0] == 100 && k.E.Warning && File.Exists(k.Store.PathOf("in-control.flag")), k.E.Message);
+            k = New(); was = k.Hw.State(); k.E.OnControl = on => false; k.E.Apply(k.Store.Find("Quiet"), true); Check("no safety helper: nothing is changed", k.E.Active == null && k.Hw.State() == was && k.E.Warning, k.E.Message);
+        }
+
+        static void Keep()
+        {
+            var k = New(); string was = k.Hw.State(); var p = k.Store.Find("Performance"); p.GpuCore = 120; p.GpuMemory = 200; k.E.Apply(p, true); Check("new GPU clocks ask to be kept", k.E.Waiting && k.Hw.Core == 120);
+            Run(k, 16); Check("no answer: only the GPU clocks are undone", k.Hw.Core == 0 && k.Hw.Memory == 0 && k.E.Active != null && !k.Hw.LaptopFans && k.E.Warning, k.Hw.State()); Check("and the saved profile shows that", !p.TouchesGpu && !new Store(k.Dir).Find("Performance").TouchesGpu); p.GpuCore = 120; p.GpuMemory = 200; k.E.Apply(p, true); k.E.Confirm(); Run(k, 20); Check("kept: stays", k.Hw.Core == 120 && !new Store(k.Dir).Find("Performance").NeedsConfirming);
+            p.GpuCore = 200; k.E.Apply(p, true); Run(k, 5); int wait = k.E.WaitLeft; p.Epp = 20; k.E.Apply(p, true); Check("other clocks ask again, and other edits don't restart the countdown", k.E.Waiting && k.E.WaitLeft == wait && k.Hw.Plan.EppAc == 20, k.E.WaitLeft); k.E.Undo("Undone.", false); Check("undo goes to the kept ones, not to zero", k.Hw.Core == 120 && k.E.Active != null && k.E.Active.GpuCore == 120 && p.GpuCore == 120, k.Hw.State()); p.GpuCore = p.GpuMemory = 0; k.E.Apply(p, true); p.GpuCore = 40; k.E.Apply(p, true); k.E.Undo("Undone.", false); Check("after going back to normal clocks, undo means normal", k.Hw.Core == 0 && p.GpuCore == 0, k.Hw.State());
+            k.E.Apply(k.Store.Find("Quiet"), true); Check("a profile without GPU clocks puts them back", k.Hw.Core == 0 && k.Hw.Memory == 0);
+            var n = k.Store.Find("Balanced"); n.GpuCore = 60; k.E.Apply(n, false); Check("unconfirmed clocks are never turned on by a rule", k.Hw.Core == 0 && k.E.Active.Name == "Balanced" && k.E.GpuHeldBack, k.Hw.State()); k.E.Apply(n, true); Check("saying yes by hand uses them, and asks to keep them", k.Hw.Core == 60 && k.E.Waiting && !k.E.GpuHeldBack);
+            k = New(); k.Hw.RefuseMode = true; p = k.Store.Find("Balanced"); p.GpuCore = 60; k.E.Apply(p, true); Check("another problem doesn't skip the question", k.Hw.Core == 60 && k.E.Waiting);
+        }
+
+        static void Admin()
+        {
+            var k = New(); k.Hw.IsAdmin = false; var p = k.Store.Find("Balanced"); p.GpuCore = 60; p.GpuLimit = 1700; k.E.Apply(p, true); Check("without admin: fans and CPU work, GPU is explained", k.Hw.Core == 0 && k.Hw.Limit == 0 && !k.Hw.LaptopFans && k.E.Message.Contains("administrator") && !k.E.Waiting, k.E.Message); k.E.Release("off"); Check("and it can still be turned off cleanly", !k.E.Warning, k.E.Message);
+        }
+
+        static void Sleeping()
+        {
+            var k = New(); k.Hw.GpuAsleep = true; string was = k.Hw.State(); k.E.Apply(k.Store.Find("Quiet"), true); Run(k, 5); Check("a sleeping GPU doesn't bother a profile that ignores it", k.E.Active != null && !k.E.Warning, k.E.Message); k.E.Release("off"); Check("nor turning it off", !k.E.Warning && k.Hw.State() == was, k.E.Message);
+            Check("and leaves it asleep", k.Hw.GpuAsleep); var p = k.Store.Find("Performance"); p.GpuCore = 50; p.Kept = p.GpuKey; k.E.Apply(p, false); Check("a GPU profile wakes it and sets its clocks", k.Hw.Core == 50 && !k.E.Warning, k.E.Message);
+            k.Hw.GpuAsleep = true; Run(k, 3); k.Hw.Core = 0; Check("(it sleeps and forgets its clocks)", k.Hw.GpuAsleep); k.Hw.GpuAsleep = false; Run(k, 2); Check("when it wakes up it gets them again", k.Hw.Core == 50, k.Hw.State());
+            k = New(); k.Hw.GpuGone = true; p = k.Store.Find("Performance"); p.GpuCore = 50; k.E.Apply(p, true); Check("no GPU at all: says so", k.E.Message.Contains("doesn't answer") && !k.E.Waiting, k.E.Message);
+        }
+
+        static void Crash()
+        {
+            var d = Dir("crash"); string file = Path.Combine(d, "sim.ini"); var hw = new SimHardware(file); string was = hw.State(); var s = new Store(d); var p = s.Find("Performance"); p.GpuCore = 90; new Engine(hw, s).Apply(p, true); Check("(the simulated laptop is changed)", new SimHardware(file).State() != was);
+            var after = new SimHardware(file); Engine.Rescue(after, new Store(d)); Check("the helper restores everything after a crash", after.State() == was, after.State()); var e = new Engine(after, new Store(d)); Check("the next start knows about it", e.LastEndedBadly); var st = new Store(d); st.Find("Performance").GpuCore = 90; st.Find("Performance").Kept = "90/0/0"; st.Save(); e = new Engine(after, st); e.Distrust(); e.ClearMarks(); e.Apply(st.Find("Performance"), false); Check("then fans and CPU come back, the overclock waits for a yes", after.ModeNow == 1 && after.Core == 0 && e.GpuHeldBack && e.Message.Contains("cut off"), e.Message); e.Release("off"); Check("the start after that is normal again", !new Engine(after, new Store(d)).LastEndedBadly);
+            Engine.Rescue(after, new Store(d)); Check("nothing to rescue: nothing happens", after.State() == was && !File.Exists(Path.Combine(d, "ended-badly.flag")));
+        }
+
+        static void Shutdown()
+        {
+            var d = Dir("shutdown"); string file = Path.Combine(d, "sim.ini"); var hw = new SimHardware(file); string was = hw.State(); var s = new Store(d); var e = new Engine(hw, s); e.Apply(s.Find("Performance"), true); e.ShuttingDown(); Check("Windows shutting down puts everything back", hw.State() == was && !File.Exists(Path.Combine(d, "in-control.flag")), hw.State()); Check("and isn't seen as a crash", !new Engine(hw, new Store(d)).LastEndedBadly);
+            e.Apply(s.Find("Quiet"), true); File.WriteAllText(Path.Combine(d, "in-control.flag"), "clean"); var next = new SimHardware(file); Engine.Rescue(next, new Store(d)); Check("even when there was no time to finish", next.State() == was && !new Engine(next, new Store(d)).LastEndedBadly, next.State());
+            e.Apply(s.Find("Quiet"), true); File.WriteAllBytes(Path.Combine(d, "in-control.flag"), new byte[19]); next = new SimHardware(file); Engine.Rescue(next, new Store(d)); Check("a power cut is", next.State() == was && new Engine(next, new Store(d)).LastEndedBadly);
+        }
+
+        static void Edits()
+        {
+            var k = New(); var p = k.Store.Find("Balanced"); k.E.Apply(p, true); Run(k, 60); int modes = k.Hw.ModeWrites; double fan = k.Hw.Fan[0], biggest = 0;
+            for (int i = 0; i < 20; i++) { p.Fans[0].Move(1, 55, 30 + i % 3); p.Epp = 30 + i; k.E.Apply(p, true); Run(k, 1); biggest = Math.Max(biggest, Math.Abs(k.Hw.Fan[0] - fan)); fan = k.Hw.Fan[0]; } Check("20 quick edits: no mode change, no fan jumps", k.Hw.ModeWrites == modes && biggest <= 10 && k.Hw.Plan.EppAc == 49 && !k.Hw.LaptopFans, k.Hw.ModeWrites - modes + " mode changes, biggest jump " + biggest);
+            p.Fans[0] = Curve.Parse("40:90,100:100"); k.E.Apply(p, true); Run(k, 15); Check("a new curve is followed within seconds", k.Hw.Fan[0] >= 90, k.Hw.Fan[0]); p.OwnFans = false; k.E.Apply(p, true); Check("switching the curve off gives the fans back", k.Hw.LaptopFans); p.OwnFans = true; k.E.Apply(p, true); Run(k, 1); Check("and on again takes them", !k.Hw.LaptopFans);
+        }
+
+        static void Last()
+        {
+            var d = Dir("last"); var hw = new SimHardware(null); var s = new Store(d); var h = new Host(hw, s, d, false, false); h.Start(); h.Turn(s.Find("Quiet")); Thread.Sleep(600); Check("(on)", h.Engine.Active != null); h.Quit(); Check("(quit)", hw.LaptopFans);
+            s = new Store(d); h = new Host(hw, s, d, false, false); h.Start(); h.TurnOnLast(); Thread.Sleep(600); Check("the last profile comes back at the next start", h.Engine.Active != null && h.Engine.Active.Name == "Quiet" && !hw.LaptopFans); h.Off(); Thread.Sleep(300); h.Quit();
+            s = new Store(d); h = new Host(hw, s, d, false, false); h.Start(); h.TurnOnLast(); Thread.Sleep(600); Check("but not after choosing Off", h.Engine.Active == null && hw.LaptopFans); h.Quit();
+        }
+
+        static void Rules()
+        {
+            var k = New(); var none = new HashSet<string>(); var game = new HashSet<string> { "game.exe" }; string was = k.Hw.State();
+            k.E.Auto(none); Check("no rules: nothing turns on", k.E.Active == null); k.Store.Rules["game:game.exe"] = "Performance"; k.E.Auto(game); Check("starting the game turns its profile on", k.E.Active != null && k.E.Active.Name == "Performance"); k.E.Auto(none); Check("closing it goes back to how it was", k.E.Active == null && k.Hw.State() == was, k.Hw.State());
+            k.E.Apply(k.Store.Find("Quiet"), true); k.E.Auto(game); k.E.Auto(none); Check("also when another profile was on", k.E.Active.Name == "Quiet"); k.Store.Rules["ac"] = "Balanced"; k.Store.Rules["battery"] = "Quiet"; k.E.Auto(none); Check("plugged in", k.E.Active.Name == "Balanced"); k.Hw.Battery = true; k.E.Auto(none); Check("on battery", k.E.Active.Name == "Quiet");
+            k.E.Auto(game); Check("a game beats the power rule", k.E.Active.Name == "Performance"); k.E.Auto(none); Check("and then the power rule applies again", k.E.Active.Name == "Quiet"); k.E.Apply(k.Store.Find("Performance"), true); k.E.Auto(none); Check("a choice made by hand stays", k.E.Active.Name == "Performance");
+        }
+
+        static void CurveLaptops()
+        {
+            var k = New(); k.Hw.Kind = FanKind.Curve; k.E.Apply(k.Store.Find("Balanced"), true); Check("laptops that take a whole curve get one", !k.Hw.LaptopFans && k.Hw.FanWrites == 0); var b = Curve.Parse("40:0,100:0").ToEight(); Check("with the safety minimum built in", b[15] == 100 && b[14] >= 80 && b.Length == 16, string.Join(",", b));
+            k = New(); k.Hw.Kind = FanKind.Curve; k.Hw.RefuseCurve = true; k.E.Apply(k.Store.Find("Balanced"), true); Check("curve refused: the laptop keeps its fans", k.Hw.LaptopFans && !k.E.Active.OwnFans && k.E.Warning, k.E.Message);
+        }
+
+        // ---------- the window ----------
+        static void Pump(int ms) { var f = new DispatcherFrame(); var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += delegate { t.Stop(); f.Continue = false; }; t.Start(); Dispatcher.PushFrame(f); }
+        static void Shot(Window w, string name) { w.UpdateLayout(); var c = (FrameworkElement)w.Content; var b = new RenderTargetBitmap((int)(c.ActualWidth * 1.25), (int)(c.ActualHeight * 1.25), 120, 120, PixelFormats.Pbgra32); var bg = new DrawingVisual(); using (var g = bg.RenderOpen()) g.DrawRectangle(w.Background, null, new Rect(0, 0, c.ActualWidth, c.ActualHeight)); b.Render(bg); b.Render(c); var e = new PngBitmapEncoder(); e.Frames.Add(BitmapFrame.Create(b)); using (var f = File.Create(Path.Combine(root, name))) e.Save(f); }
+        static T G<T>(Deck d, string n) where T : class { return (T)(object)d.View.FindName(n); }
+        static void Click(ButtonBase b) { b.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, b)); }
+
+        // "test.exe <folder> real": opens the window on the real laptop with everything off. Only reads.
+        static void RealLook()
+        {
+            var d = Dir("real"); var hw = new RealHardware(); var store = new Store(d); var host = new Host(hw, store, d, false, false); string cpu = hw.ReadCpu().ToString(); int c0, m0, c1, m1; bool g = hw.ReadGpu(out c0, out m0);
+            log.Add("model " + hw.Model + " | fans " + hw.Fans + " | NVIDIA " + hw.HasNvidia + " max " + hw.GpuMaxClock + " | admin " + hw.Admin + "  | cpu plan " + cpu + " | GPU offsets " + (g ? c0 + "," + m0 : "unreadable") + " | on battery " + hw.OnBattery());
+            host.Start(); var deck = new Deck(host); deck.Build(); var w = deck.View; w.WindowStartupLocation = WindowStartupLocation.Manual; w.Left = -9000; w.Top = 0; w.ShowInTaskbar = false; w.ShowActivated = false; w.Show();
+            for (int i = 0; i < 5; i++) { Pump(2000); var l = host.Now; log.Add(string.Format("CPU {0} C {1}% {2} MHz | GPU {3} C (nvml {4}) {5}% {6} MHz mem {7} {8:0.0} W reasons 0x{9:X} | fans {10} {11}", l.CpuTemp, l.CpuUse, l.CpuMhz, l.GpuTemp, l.Gpu.Temp, l.Gpu.Use, l.Gpu.Clock, l.Gpu.Memory, l.Gpu.Watts, l.Gpu.Limits, l.Rpm[0], l.Rpm[1])); }
+            Shot(w, "real.png"); w.Close(); hw.ReadGpu(out c1, out m1); Check("nothing on the laptop changed", host.Engine.Active == null && hw.ReadCpu().ToString() == cpu && c0 == c1 && m0 == m1);
+        }
+
+        static void WindowTest()
+        {
+            var d = Dir("window"); var hw = new SimHardware(null); var store = new Store(d); var host = new Host(hw, store, d, false, false); host.Start(); var deck = new Deck(host);
+            deck.Build(); var w = deck.View; w.WindowStartupLocation = WindowStartupLocation.Manual; w.Left = -9000; w.Top = 0; w.ShowInTaskbar = false; w.ShowActivated = false; w.Show(); Pump(2500);
+            Check("live values arrive", G<TextBlock>(deck, "CpuBig").Text.Contains("\u00B0") && G<TextBlock>(deck, "GpuSub").Text.Contains("W"), G<TextBlock>(deck, "GpuSub").Text); Check("opening the window changes nothing", hw.LaptopFans && hw.ModeNow == 0); Shot(w, "1-off.png");
+            var list = G<ListBox>(deck, "List"); var bar = G<TextBlock>(deck, "BarText"); Check("starts on Off, with the rest greyed out", list.SelectedIndex == 0 && !G<FrameworkElement>(deck, "Body").IsEnabled && G<TextBox>(deck, "Title").Text == "Off");
+            list.SelectedIndex = 2; Pump(1500); Check("picking a profile turns it on", host.Engine.Active != null && host.Engine.Active.Name == "Balanced" && hw.ModeNow == 0 && G<FrameworkElement>(deck, "Body").IsEnabled && bar.Text.StartsWith("Balanced is on"), bar.Text); Shot(w, "2-on.png");
+            ((RadioButton)G<UniformGrid>(deck, "BoostSeg").Children[1]).IsChecked = true; Pump(1500); Check("a change applies by itself, and is saved", hw.Plan.BoostAc == 0 && new Store(d).Find("Balanced").Boost == 0, hw.State());
+            G<Slider>(deck, "Core").Value = 70; G<Slider>(deck, "Mem").Value = 235; Pump(1500); Check("GPU clocks too, then it asks to keep them", hw.Core == 70 && hw.Memory == 235 && host.Engine.Waiting && bar.Text.StartsWith("Keep"), bar.Text); Shot(w, "3-keep.png"); Click(G<Button>(deck, "BarA")); Pump(1200); Check("Keep keeps", !host.Engine.Waiting && hw.Core == 70, bar.Text);
+            G<Slider>(deck, "Core").Value = 150; Pump(1500); Check("(applied)", hw.Core == 150); Click(G<Button>(deck, "BarB")); Pump(1500); Check("Undo puts the slider back as well", hw.Core == 70 && G<Slider>(deck, "Core").Value == 70 && !host.Engine.Waiting, G<Slider>(deck, "Core").Value); hw.GpuLoad = 0.97;
+            var title = G<TextBox>(deck, "Title"); title.Text = "My [game]"; title.RaiseEvent(new System.Windows.Input.KeyboardFocusChangedEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, 0, title, null) { RoutedEvent = System.Windows.Input.Keyboard.LostKeyboardFocusEvent }); Pump(1200); Check("renaming keeps it on", store.Find("My game") != null && host.Engine.Active.Name == "My game" && list.SelectedIndex == 2 && new Store(d).Rules["last"] == "My game", string.Join(",", store.Profiles.Select(p => p.Name)));
+            host.Turn(store.Find("Quiet")); Pump(1800); Check("a change from the tray shows in the window", list.SelectedIndex == 1 && title.Text == "Quiet", title.Text); Click(G<Button>(deck, "New")); Pump(1500); Check("a new profile is on right away, changing nothing yet", title.Text == "New profile" && store.Profiles.Count == 4 && host.Engine.Active.Name == "New profile" && hw.LaptopFans && hw.ModeNow == 0 && hw.Core == 0, hw.State());
+            Click(G<Button>(deck, "PreCool")); Pump(1500); Check("a preset is used at once", G<CheckBox>(deck, "OwnFans").IsChecked == true && !hw.LaptopFans); var ac = G<CheckBox>(deck, "OnAc"); ac.IsChecked = true; Click(ac); Pump(1200); Check("rules are saved", new Store(d).Rules["ac"] == "New profile" && new Store(d).Profiles.Count == 4);
+            hw.IsAdmin = false; G<Slider>(deck, "Core").Value = 30; Pump(1500); Check("asks for admin when needed", (string)G<Button>(deck, "BarA").Content == "Restart as administrator" && hw.Core == 0, bar.Text); w.Width = 980; w.Height = 660; lock (store) store.Rules["game:robloxplayerbeta.exe"] = "New profile"; Pump(700); Shot(w, "4-small-admin.png"); lock (store) store.Rules.Clear();
+            list.SelectedIndex = 0; Pump(1500); Check("Off gives everything back", host.Engine.Active == null && hw.LaptopFans && hw.ModeNow == 0 && bar.Text.StartsWith("Off"), bar.Text); Shot(w, "5-off.png"); list.SelectedIndex = 1; Pump(1200);
+            w.Close(); Check("closing the window leaves the program running", deck.View == null && !host.WindowOpen); host.Quit(); Check("quitting gives everything back", hw.LaptopFans && hw.ModeNow == 0 && hw.Plan.BoostAc == 0, hw.State());
+        }
+    }
+}
