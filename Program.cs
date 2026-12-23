@@ -14,7 +14,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("TuneDeck")]
 [assembly: AssemblyDescription("Fan curves, CPU and GPU tuning for ASUS laptops")]
-[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.2.1.0")]
 
 namespace TuneDeck
 {

@@ -28,8 +28,9 @@ namespace TuneDeck
         {
             root = Path.GetFullPath(a[0]); Directory.CreateDirectory(root);
             if (a.Length > 1 && a[1] == "real") { RealLook(); File.WriteAllLines(Path.Combine(root, "result.txt"), log); return bad; }
+            System.Windows.Forms.Application.EnableVisualStyles(); System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
             string part = a.Length > 1 ? a[1] : "";          // "engine" or "window" runs only that half, so both can run side by side
-            foreach (var t in part == "window" ? new Action[] { WindowTest, NoFansWindow, SettingsWindow } : new Action[] { Interfering, HeatLimits, NoFans, Updates, Curves, Files, OnOff, FollowsCurve, NoHunting, Edits, Hot, Sensors, Refusals, Keep, Admin, Sleeping, Crash, Shutdown, Rules, Last, CurveLaptops }.Concat(part == "engine" ? new Action[0] : new Action[] { WindowTest, NoFansWindow, SettingsWindow }))
+            foreach (var t in part == "window" ? new Action[] { WindowTest, NoFansWindow, SettingsWindow } : new Action[] { Interfering, HeatLimits, NoFans, Updates, PopupSizes, Curves, Files, OnOff, FollowsCurve, NoHunting, Edits, Hot, Sensors, Refusals, Keep, Admin, Sleeping, Crash, Shutdown, Rules, Last, CurveLaptops }.Concat(part == "engine" ? new Action[0] : new Action[] { WindowTest, NoFansWindow, SettingsWindow }))
                 try { t(); } catch (Exception e) { Check(t.Method.Name + " crashed: " + e, false); }
             log.Add((log.Count - bad) + " passed, " + bad + " failed"); File.WriteAllLines(Path.Combine(root, "result.txt"), log); return bad;
         }
@@ -75,6 +76,13 @@ namespace TuneDeck
             var r = read("[" + rel("v0.2.0", "", good) + "," + rel("v0.10.1", "\"prerelease\":true,", good) + "," + rel("v0.9.0", "", good) + "]"); Check("picks the newest version, by number", r != null && r.Version == new Version(0, 10, 1) && r.Size == 113152 && r.Digest == "sha256:ab", r == null ? null : r.Version); Check("shows the notes as plain text", r.Notes == "New\r\n- Faster", r.Notes);
             Check("ignores drafts", read("[" + rel("v9.0.0", "\"draft\":true,", good) + "]") == null); Check("ignores releases without the program", read("[" + rel("v9.0.0", "", file("Other.exe", home + "x/Other.exe")) + "]") == null && read("[" + rel("v9.0.0", "", "") + "]") == null); Check("ignores downloads from anywhere else", read("[" + rel("v9.0.0", "", file("TuneDeck.exe", "https://evil.example/TuneDeck.exe")) + "]") == null && read("[" + rel("v9.0.0", "", file("TuneDeck.exe", "https://github.com/someone/tunedeck/releases/download/v9/TuneDeck.exe")) + "]") == null);
             Check("ignores odd version names and empty answers", read("[" + rel("latest", "", good) + "]") == null && read("[]") == null && read("{\"message\":\"rate limit\"}") == null);
+        }
+
+        static void PopupSizes()
+        {
+            Updater.Setup("TuneDeck", "TuneDeck", "tunedeck", "x"); string few = "- The right-click menu stays open. In 1.1.0 it closed again right away, also from the icon near the clock.", many = string.Join("\r\n", Enumerable.Range(1, 40).Select(i => "- Change number " + i + " with a few more words, so that this line has to wrap around at least once"));
+            string error = "The update didn't work, so you still have 0.2.0. TuneDeck didn't close. Close it yourself, then try again.";
+            foreach (float k in new[] { 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f }) { string bad = Updater.PopupProblems(k, few, null, Path.Combine(root, "popup-" + (int)(k * 100) + ".png")) + Updater.PopupProblems(k, many, null, k == 1.25f ? Path.Combine(root, "popup-long.png") : null) + Updater.PopupProblems(k, "", error, k == 1.25f ? Path.Combine(root, "popup-error.png") : null); Check("the update popup fits at " + (int)(k * 100) + "% screen scaling", bad == "", bad); }
         }
 
         static void Curves()
