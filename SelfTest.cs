@@ -29,14 +29,80 @@ namespace TuneDeck
             root = Path.GetFullPath(a[0]); Directory.CreateDirectory(root);
             if (a.Length > 1 && a[1] == "real") { RealLook(); File.WriteAllLines(Path.Combine(root, "result.txt"), log); return bad; }
             System.Windows.Forms.Application.EnableVisualStyles(); System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
-            string part = a.Length > 1 ? a[1] : "";          // "engine" or "window" runs only that half, so both can run side by side
-            foreach (var t in part == "window" ? new Action[] { WindowTest, NoFansWindow, SettingsWindow } : new Action[] { Interfering, HeatLimits, NoFans, Updates, PopupSizes, Curves, Files, OnOff, FollowsCurve, NoHunting, Edits, Hot, Sensors, Refusals, Keep, Admin, Sleeping, Crash, Shutdown, Rules, Last, CurveLaptops }.Concat(part == "engine" ? new Action[0] : new Action[] { WindowTest, NoFansWindow, SettingsWindow }))
+            string part = a.Length > 1 ? a[1] : "";          // "engine", "random", "window" or "monkey" runs only that part, so they can run side by side
+            foreach (var t in part == "window" ? new Action[] { WindowTest, NoFansWindow, SettingsWindow } : part == "monkey" ? new Action[] { MonkeyWindow, SmallWindows, WindowLeak } : part == "random" ? new Action[] { MonkeyEngine } : new Action[] { Audit, AuditFiles, Interfering, HeatLimits, NoFans, Updates, PopupSizes, Curves, Files, OnOff, FollowsCurve, NoHunting, Edits, Hot, Sensors, Refusals, Keep, Admin, Sleeping, Crash, Shutdown, Rules, Last, CurveLaptops }.Concat(part == "engine" ? new Action[0] : new Action[] { MonkeyEngine, WindowTest, NoFansWindow, SettingsWindow, MonkeyWindow, SmallWindows, WindowLeak }))
                 try { t(); } catch (Exception e) { Check(t.Method.Name + " crashed: " + e, false); }
             log.Add((log.Count - bad) + " passed, " + bad + " failed"); File.WriteAllLines(Path.Combine(root, "result.txt"), log); return bad;
         }
 
         static SimSystem Nobody() { var s = new SimSystem((x, y) => 0); s.Open.Clear(); s.Services.Clear(); return s; }
         static SimSystem Crowd(Store store) { return new SimSystem((s, what) => what == "--clear" ? new Rivals(s, store).ClearHere() : new Rivals(s, store).RestoreHere()); }
+
+        static void Audit()
+        {
+            var k = New(); var p = k.Store.Find("Performance"); p.GpuCore = 120; k.E.Apply(p, true); using (File.Open(k.Store.PathOf("profiles.ini"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) { Run(k, 17); Check("an overclock is undone even while the settings file is locked", k.Hw.Core == 0 && !k.E.Waiting, k.Hw.State()); }
+            k = New(); p = k.Store.Find("Performance"); p.GpuCore = 100; p.Kept = p.GpuKey; k.E.Apply(p, false); using (File.Open(k.Store.PathOf("profiles.ini"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) for (int i = 0; i < 3; i++) { k.Hw.Gpu = 92; k.E.Tick(1); } Check("and removed from a hot GPU as well", k.Hw.Core == 0);
+
+            k = New(); k.E.Apply(k.Store.Find("Quiet"), true); Run(k, 5); k.E.Sleeping(); Check("going to sleep gives the fans back", k.Hw.LaptopFans && k.E.Active != null); Run(k, 20); Check("and leaves them alone", k.Hw.LaptopFans); k.E.AwakeAgain(); Check("waking up takes them again", !k.Hw.LaptopFans); k.E.Sleeping(); Run(k, 60); Check("also when Windows never says it woke up", !k.Hw.LaptopFans);
+            k = New(); k.E.Apply(k.Store.Find("Balanced"), true); Run(k, 5); k.Hw.RefuseOneFan = 1; k.Hw.CpuLoad = 1; for (int i = 0; i < 40 && k.E.Active != null; i++) Run(k, 1); Check("one fan that stops listening is noticed", k.E.Active == null && k.Hw.LaptopFans && k.E.Warning, k.E.Message);
+
+            k = New(); p = k.Store.Find("Balanced"); p.GpuCore = -100; p.GpuLimit = 1500; k.E.Apply(p, true); Check("lower clocks and a limit need no confirming", k.Hw.Core == -100 && k.Hw.Limit == 1500 && !k.E.Waiting); for (int i = 0; i < 5; i++) { k.Hw.Gpu = 92; k.E.Tick(1); } Check("a hot GPU keeps its underclock", k.Hw.Core == -100 && k.Hw.Limit == 1500, k.Hw.State());
+            p.GpuCore = 90; k.E.Apply(p, true); Check("(overclock with a limit asks)", k.E.Waiting && k.Hw.Core == 90); k.E.Undo("x", false); Check("undoing an overclock keeps the limit", k.Hw.Core == 0 && k.Hw.Limit == 1500 && p.GpuLimit == 1500, k.Hw.State());
+            p.GpuCore = 90; p.Kept = ""; k.E.Release("off"); k.E.Apply(p, false); Check("a rule leaves out the overclock but not the limit", k.Hw.Core == 0 && k.Hw.Limit == 1500 && k.E.GpuHeldBack, k.Hw.State());
+            k = New(); k.Hw.RefuseLimit = true; p = k.Store.Find("Balanced"); p.GpuCore = 80; p.GpuLimit = 1500; k.E.Apply(p, true); Check("when half of the GPU settings fail, the overclock isn't left on", k.Hw.Core == 0 && !k.E.Waiting && k.E.Warning, k.Hw.State() + " " + k.E.Message);
+
+            k = New(); string mine = k.Hw.Plan.ToString(); k.E.Apply(k.Store.Find("Performance"), true); var other = CpuPower.Parse("4,4,50,60,0,0,50,60,0,0"); k.Hw.SwitchPlan("plan-b", other); Run(k, 6); Check("another power plan: the first one is put back", k.Hw.OtherPlans["plan-a"].ToString() == mine, k.Hw.OtherPlans["plan-a"]); Check("and the new one gets the profile", k.Hw.Plan.BoostAc == 2 && k.Hw.Plan.EppAc == 10, k.Hw.Plan); k.E.Release("off"); Check("Off restores the new one too", k.Hw.Plan.ToString() == "4,4,50,60,0,0,50,60,0,0" && k.Hw.OtherPlans["plan-a"].ToString() == mine, k.Hw.Plan);
+            k = New(); k.Hw.CpuLoad = 1; k.E.Apply(new Profile { Boost = 2, CpuHeat = 75 }, true); Run(k, 60); int cap = k.E.CpuCap; k.E.Reapply(); Check("plugging in or out doesn't lift the temperature limit", cap > 0 && k.E.CpuCap == cap && k.Hw.Plan.MaxAc == cap, cap + " " + k.E.CpuCap + " " + k.Hw.Plan.MaxAc);
+            k = New(); string was = k.Hw.State(); Directory.CreateDirectory(k.Store.PathOf("in-control.flag.new")); k.E.Apply(k.Store.Find("Performance"), true); Check("a folder it can't write in: nothing is changed", k.E.Active == null && k.Hw.State() == was && k.E.Warning, k.E.Message);
+            k = New(); p = k.Store.Find("Quiet"); k.E.Apply(p, true); k.E.Rename("Quiet", "Silent night"); Check("renaming reaches the running profile", k.E.Active.Name == "Silent night");
+            var ok = new byte[] { 30, 40, 50, 60, 70, 80, 90, 100, 0, 5, 10, 20, 40, 60, 80, 100 }; var error = new byte[16]; BitConverter.GetBytes(-2).CopyTo(error, 0); var falling = (byte[])ok.Clone(); falling[3] = 20; Check("only a real fan curve counts as fan curve support", RealHardware.LooksLikeCurve(ok) && !RealHardware.LooksLikeCurve(error) && !RealHardware.LooksLikeCurve(new byte[16]) && !RealHardware.LooksLikeCurve(falling) && !RealHardware.LooksLikeCurve(null));
+        }
+
+        static void AuditFiles()
+        {
+            var d = Dir("auditfiles"); var s = new Store(d); s.Find("Quiet").Epp = 77; s.Rules["ac"] = "Quiet"; s.Save(); s.Save(); string f = s.PathOf("profiles.ini"); File.WriteAllBytes(f, new byte[700]); var t = new Store(d); Check("a settings file ruined by a power cut is replaced by its backup", t.Find("Quiet").Epp == 77 && t.Rules["ac"] == "Quiet" && !t.FirstRun); Check("and the ruined one is kept aside", File.Exists(s.PathOf("profiles-damaged.ini")));
+            File.WriteAllBytes(f, new byte[700]); File.WriteAllText(f + ".bak", "junk"); t = new Store(d); Check("both ruined: the starting profiles, and no leftovers", t.FirstRun && t.Profiles.Count == 3 && t.Rules.Count == 0);
+            File.WriteAllLines(f, new[] { "[Same]", "epp=1", "[Same]", "epp=2", "[" + new string('x', 90) + "]", "cpufan=50:10,51:20,51:30,52:40,90:100" }); t = new Store(d); Check("doubled and endless names are repaired", t.Profiles.Count == 3 && t.Profiles[1].Name == "Same 2" && t.Profiles[2].Name.Length == 28, string.Join("|", t.Profiles.Select(p => p.Name))); var c = t.Profiles[2].Fans[0]; bool apart = true; for (int i = 1; i < c.Points.Count; i++) apart &= c.Points[i][0] - c.Points[i - 1][0] >= 2; Check("points on top of each other are pulled apart", apart && c.Points.Count >= 2, c);
+            var p2 = Profile.FromLines(new[] { "gpucore=50", "kept=9999/9999/-5" }); p2.RevertGpu(); Check("a tampered 'kept' value is never used", p2.GpuCore == 0 && p2.GpuMemory == 0 && p2.GpuLimit == 0);
+        }
+
+        // Thousands of random actions with random failures. Whatever happens, these must stay true.
+        static void MonkeyEngine()
+        {
+            string wrong = null; int steps = 0; string[] lastStory = { };
+            for (int seed = 1; seed <= 60 && wrong == null; seed++)
+            {
+                var r = new Random(seed); var k = New(); var hw = k.Hw; hw.IsAdmin = seed % 4 != 0; hw.Kind = seed % 7 == 0 ? FanKind.None : seed % 5 == 0 ? FanKind.Curve : FanKind.Speed; if (seed % 7 == 0) hw.PowerMode = "mine"; string plan0 = hw.Plan.ToString(), planB = "4,4,50,60,0,0,50,60,0,0"; bool gpuTrouble = false; string did = ""; var story = new Queue<string>();
+                k.Store.Rules["ac"] = "Balanced"; k.Store.Rules["game:g.exe"] = "Performance";
+                try
+                {
+                    for (int n = 0; n < 250 && wrong == null; n++, steps++)
+                    {
+                        var p = k.Store.Profiles[r.Next(k.Store.Profiles.Count)]; int what = r.Next(22); did = seed + "/" + n + ": action " + what;
+                        switch (what)
+                        {
+                            case 0: case 1: p.GpuCore = r.Next(-50, 51) * 5; p.GpuMemory = r.Next(-3, 4) * 100; p.GpuLimit = r.Next(3) == 0 ? r.Next(600, 2000) : 0; k.E.Apply(p.Copy(), true); break;
+                            case 2: p.CpuHeat = r.Next(2) * r.Next(60, 90); p.GpuHeat = r.Next(2) * r.Next(60, 85); p.OwnFans = r.Next(4) > 0; p.BothFans = r.Next(2) == 0; p.Mode = r.Next(3); p.Boost = r.Next(-1, 5); p.Epp = r.Next(-1, 101); p.MaxMhz = r.Next(2) * r.Next(1000, 5000); k.E.Apply(p.Copy(), true); break;
+                            case 3: p.Fans[r.Next(2)].Move(0, r.Next(20, 110), r.Next(-10, 120)); k.E.Apply(p.Copy(), true); break;
+                            case 4: k.E.Apply(p.Copy(), false); break; case 5: k.E.Confirm(); break; case 6: k.E.Undo("undone", false); break; case 7: k.E.Release("off"); break;
+                            case 8: k.E.Sleeping(); break; case 9: k.E.AwakeAgain(); break; case 10: k.E.Reapply(); break; case 11: hw.Battery = !hw.Battery; break;
+                            case 12: k.E.Auto(new HashSet<string>(r.Next(2) == 0 ? new[] { "g.exe" } : new string[0])); break; case 13: hw.SwitchPlan(hw.PlanId == "plan-a" ? "plan-b" : "plan-a", CpuPower.Parse(planB)); Run(k, 5); break;
+                            case 14: hw.CpuLoad = r.NextDouble(); hw.GpuLoad = r.NextDouble(); break; case 15: hw.DeadSensors = r.Next(3) == 0; break; case 16: hw.RefuseFans = r.Next(4) == 0; break; case 17: hw.RefuseOneFan = r.Next(4) == 0 ? r.Next(2) : -1; break;
+                            case 18: hw.RefuseGpu = r.Next(3) == 0; hw.RefuseLimit = r.Next(3) == 0; gpuTrouble |= hw.RefuseGpu; break; case 19: hw.GpuAsleep = r.Next(2) == 0; break; case 20: hw.RefuseMode = r.Next(5) == 0; break; default: Run(k, r.Next(1, 25)); break;
+                        }
+                        if (r.Next(3) == 0) Run(k, r.Next(1, 6)); var a = k.E.Active; story.Enqueue(what + ":" + (a == null ? "off" : p.Name.Substring(0, 1) + a.Name.Substring(0, 1) + " " + a.GpuKey + " kept " + a.Kept) + (k.E.Waiting ? " waiting" : "") + " hw " + hw.Core + "/" + hw.Memory + "/" + hw.Limit + (hw.RefuseLimit ? " RL" : "") + (hw.RefuseGpu ? " RG" : "")); if (story.Count > 9) story.Dequeue(); if (hw.Core == 0 && hw.Memory == 0) gpuTrouble = hw.RefuseGpu;
+                        if (!gpuTrouble && (hw.Core > 0 || hw.Memory > 0) && (a == null || !k.E.Waiting && a.NeedsConfirming)) wrong = did + ": an overclock is on that nobody kept. " + hw.State();
+                        if (hw.Core > 250 || hw.Core < -250 || hw.Memory > 500 || hw.Memory < -500) wrong = did + ": GPU clocks out of range";
+                        if (a != null && a.OwnFans && hw.Kind == FanKind.Speed && !hw.LaptopFans && !hw.RefuseFans && hw.RefuseOneFan < 0 && !hw.RefuseMode) { Run(k, 12); a = k.E.Active; if (a != null && a.OwnFans && !hw.LaptopFans && !hw.DeadSensors) { double need = Limits.Floor.At(hw.CpuTemp()) - 6; if (hw.Fan[0] < need) wrong = did + ": the CPU fan is at " + hw.Fan[0] + "% with " + hw.CpuTemp() + " degrees"; } }
+                    }
+                    hw.RefuseFans = hw.RefuseGpu = hw.RefuseLimit = hw.RefuseMode = hw.DeadSensors = false; hw.RefuseOneFan = -1; k.E.Tick(1); k.E.Release("end"); if (hw.PlanId != "plan-a") hw.SwitchPlan("plan-a", null); CpuPower b;
+                    if (wrong == null && (hw.Core != 0 || hw.Memory != 0 || hw.Limit != 0 || !hw.LaptopFans || hw.Plan.ToString() != plan0 || hw.OtherPlans.TryGetValue("plan-b", out b) && b.ToString() != planB || hw.PowerMode != (seed % 7 == 0 ? "mine" : null) || File.Exists(k.Store.PathOf("in-control.flag")))) wrong = "seed " + seed + ": not everything was put back. " + hw.State() + " / " + (hw.OtherPlans.TryGetValue("plan-b", out b) ? b.ToString() : "") + " " + k.E.Message;
+                }
+                catch (Exception e) { wrong = did + ": " + e; }
+                lastStory = story.ToArray();
+            }
+            if (wrong != null) wrong += "\r\n      before that: " + string.Join("\r\n        ", lastStory); Check(steps + " random actions with random failures: no overclock without a yes, fans never too slow, everything put back", wrong == null, wrong);
+        }
 
         static void Interfering()
         {
@@ -81,6 +147,7 @@ namespace TuneDeck
         static void PopupSizes()
         {
             Updater.Setup("TuneDeck", "TuneDeck", "tunedeck", "x"); string few = "- The right-click menu stays open. In 1.1.0 it closed again right away, also from the icon near the clock.", many = string.Join("\r\n", Enumerable.Range(1, 40).Select(i => "- Change number " + i + " with a few more words, so that this line has to wrap around at least once"));
+            Check("a popup nobody asked for doesn't take the keyboard, one you asked for does", !Updater.PopupTakesKeyboard(false) && Updater.PopupTakesKeyboard(true), Updater.PopupTakesKeyboard(false) + " " + Updater.PopupTakesKeyboard(true));
             string error = "The update didn't work, so you still have 0.2.0. TuneDeck didn't close. Close it yourself, then try again.";
             foreach (float k in new[] { 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f }) { string bad = Updater.PopupProblems(k, few, null, Path.Combine(root, "popup-" + (int)(k * 100) + ".png")) + Updater.PopupProblems(k, many, null, k == 1.25f ? Path.Combine(root, "popup-long.png") : null) + Updater.PopupProblems(k, "", error, k == 1.25f ? Path.Combine(root, "popup-error.png") : null); Check("the update popup fits at " + (int)(k * 100) + "% screen scaling", bad == "", bad); }
         }
@@ -270,6 +337,56 @@ namespace TuneDeck
             Click(G<Button>(deck, "ClearAll")); Pump(1000); Check("one click closes them all", sys.Open.Count == 0 && !sys.ServiceRuns("ArmouryCrateService") && G<TextBlock>(deck, "ClearText").Text == "They're closed." && !G<Button>(deck, "ClearAll").IsVisible, G<TextBlock>(deck, "ClearText").Text); Click(G<Button>(deck, "RestoreServices")); Pump(1000); Check("and the services can come back", sys.ServiceRuns("ArmouryCrateService") && !G<Button>(deck, "RestoreServices").IsVisible);
             var auto = G<CheckBox>(deck, "AutoClose"); auto.IsChecked = true; Click(auto); Pump(1000); Check("the switch is saved", new Store(d).Options.ContainsKey("autoclose")); Click(G<Button>(deck, "CloseSettings")); sys.Open.Add("ghelper.exe"); Pump(4500); Check("nothing is closed while TuneDeck is off", sys.Open.Contains("ghelper.exe")); G<ListBox>(deck, "List").SelectedIndex = 1; Pump(5000); Check("with a profile on, it closes them by itself, but not the services", !sys.Open.Contains("ghelper.exe") && sys.ServiceRuns("ArmouryCrateService"));
             G<RadioButton>(deck, "TabHeat").IsChecked = true; Pump(200); Check("laptops with fan control get the temperature limit too", G<FrameworkElement>(deck, "HeatView").IsVisible && !G<CheckBox>(deck, "OwnFans").IsVisible); deck.View.Close(); host.Quit();
+        }
+
+        // Random clicks all over the window, while profiles also change from outside
+        static void MonkeyWindow()
+        {
+            var d = Dir("monkey"); var hw = new SimHardware(null); var store = new Store(d); var sys = Crowd(store); var host = new Host(hw, store, d, false, false, sys); host.Start(); var deck = Open(host); string bad = null; int clicks = 0; var r = new Random(7);
+            DispatcherUnhandledExceptionEventHandler catcher = delegate(object s, DispatcherUnhandledExceptionEventArgs e) { bad = bad ?? e.Exception.ToString(); e.Handled = true; }; deck.View.Dispatcher.UnhandledException += catcher;
+            string[] buttons = { "New", "Copy", "PreQuiet", "PreNormal", "PreCool", "BarA", "BarB", "OpenSettings", "CloseSettings", "ClearAll", "RestoreServices" }, checks = { "OwnFans", "BothFans", "OnAc", "OnBattery", "AutoClose" }, sliders = { "MaxMhz", "Core", "Mem", "Limit", "CpuHeat", "GpuHeat" }, segs = { "ModeSeg", "BoostSeg", "EppSeg" };
+            for (int n = 0; n < 420 && bad == null; n++, clicks++)
+            {
+                try
+                {
+                    switch (r.Next(9))
+                    {
+                        case 0: var b = G<Button>(deck, buttons[r.Next(buttons.Length)]); if (b.IsEnabled && b.IsVisible && store.Profiles.Count < 12) Click(b); break;
+                        case 1: var c = G<CheckBox>(deck, checks[r.Next(checks.Length)]); if (c.IsEnabled) { c.IsChecked = c.IsChecked != true; Click(c); } break;
+                        case 2: case 3: var l = G<Slider>(deck, sliders[r.Next(sliders.Length)]); if (l.IsEnabled) l.Value = l.Minimum + r.NextDouble() * (l.Maximum - l.Minimum); break;
+                        case 4: var g = G<UniformGrid>(deck, segs[r.Next(segs.Length)]); if (g.IsEnabled) ((RadioButton)g.Children[r.Next(g.Children.Count)]).IsChecked = true; break;
+                        case 5: var list = G<ListBox>(deck, "List"); list.SelectedIndex = r.Next(list.Items.Count); break;
+                        case 6: var t = G<TextBox>(deck, "Title"); t.Text = "P" + r.Next(6) + (r.Next(5) == 0 ? "[=\"" : ""); t.RaiseEvent(new System.Windows.Input.KeyboardFocusChangedEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, 0, t, null) { RoutedEvent = System.Windows.Input.Keyboard.LostKeyboardFocusEvent }); break;
+                        case 7: if (r.Next(3) == 0) host.Off(); else host.Turn(store.Profiles[r.Next(store.Profiles.Count)]); break;
+                        default: hw.CpuLoad = r.NextDouble(); hw.GpuLoad = r.NextDouble(); hw.Battery = r.Next(2) == 0; hw.IsAdmin = r.Next(5) > 0; if (r.Next(6) == 0) sys.Open.Add("ghelper.exe"); break;
+                    }
+                    Pump(r.Next(4) == 0 ? 160 : 25);
+                }
+                catch (Exception e) { bad = e.ToString(); }
+            }
+            Pump(1500); Check(clicks + " random clicks in the window: no crash", bad == null, bad); hw.IsAdmin = true; Check("no profile got lost or doubled", store.Profiles.Select(p => p.Name).Distinct().Count() == store.Profiles.Count && store.Profiles.Count >= 3); var on = host.Engine.Active; string shown = G<TextBox>(deck, "Title").Text; Check("the window shows what is really on", shown == (on == null ? "Off" : on.Name), shown + " / " + (on == null ? "off" : on.Name));
+            Check("no errors in the log", !File.Exists(store.PathOf("errors.log")), File.Exists(store.PathOf("errors.log")) ? File.ReadAllText(store.PathOf("errors.log")).Substring(0, 300) : ""); deck.View.Dispatcher.UnhandledException -= catcher; deck.View.Close(); host.Quit(); Check("and everything is put back at the end", hw.LaptopFans && hw.ModeNow == 0 && hw.Core == 0 && hw.Memory == 0 && hw.Limit == 0 && hw.Plan.ToString() == "0,0,33,50,0,0,33,50,0,0", hw.State());
+        }
+
+        static void SmallWindows()
+        {
+            var d = Dir("small"); var hw = new SimHardware(null); var store = new Store(d); var host = new Host(hw, store, d, false, false, Nobody()); host.Start(); var deck = Open(host); G<ListBox>(deck, "List").SelectedIndex = 2; Pump(1300); var w = deck.View; var page = G<ScrollViewer>(deck, "MainView");
+            foreach (var size in new[] { new[] { 1280, 672, 150 }, new[] { 1097, 570, 175 }, new[] { 960, 492, 200 } })
+            {
+                w.Width = size[0]; w.Height = size[1]; Pump(250); var root0 = (FrameworkElement)w.Content; bool ok = true; string which = "";
+                foreach (var n in new[] { "List", "New", "OpenSettings", "AtStart", "Title", "Bar", "CpuBig", "FanBig", "Tabs", "OwnFans", "ChartHost", "PreCool", "ModeSeg", "OnAc", "Games" }) { var c = G<FrameworkElement>(deck, n); var at = c.TransformToAncestor(root0).TransformBounds(new Rect(0, 0, c.ActualWidth, c.ActualHeight)); double floor = c.IsDescendantOf(page) ? at.Bottom - page.ScrollableHeight : at.Bottom; if (c.ActualHeight < 8 || at.Right > root0.ActualWidth + 1 || floor > root0.ActualHeight + 1) { ok = false; which += n + " "; } }
+                var apart = new[] { "Tabs", "EditCpu", "EditGpu", "OwnFans", "BothFans", "ChartHost", "CurveHint", "PreQuiet", "PreCool" }.Select(n => new { n, c = G<FrameworkElement>(deck, n) }).Select(z => new { z.n, box = z.c.TransformToAncestor(root0).TransformBounds(new Rect(0.5, 0.5, Math.Max(0, z.c.ActualWidth - 1), Math.Max(0, z.c.ActualHeight - 1))) }).ToArray();
+                foreach (var one in apart) foreach (var two in apart) if (string.CompareOrdinal(one.n, two.n) < 0 && one.box.IntersectsWith(two.box)) { ok = false; which += one.n + " covers " + two.n + " "; }
+                double chart = G<FrameworkElement>(deck, "ChartHost").ActualHeight; Check("a 1920x1080 screen at " + size[2] + "%: everything fits, chart " + Math.Round(chart) + " high", ok && chart >= 120, which + chart); Shot(w, "small-" + size[2] + ".png");
+            }
+            w.Close(); host.Quit();
+        }
+
+        static WeakReference opened; static void OpenAndClose(Host h, Deck deck) { deck.Build(); var w = deck.View; w.WindowStartupLocation = WindowStartupLocation.Manual; w.Left = -9000; w.ShowInTaskbar = false; w.ShowActivated = false; w.Show(); Pump(120); w.Close(); opened = new WeakReference(w); }
+        static void WindowLeak()
+        {
+            var d = Dir("leak"); var hw = new SimHardware(null); var store = new Store(d); var host = new Host(hw, store, d, false, false, Nobody()); host.Start(); var deck = new Deck(host); for (int i = 0; i < 4; i++) OpenAndClose(host, deck); Func<long> used = delegate { for (int i = 0; i < 3; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); Pump(30); } return GC.GetTotalMemory(true); };
+            long before = used(); int handles = System.Diagnostics.Process.GetCurrentProcess().HandleCount; for (int i = 0; i < 20; i++) OpenAndClose(host, deck); long after = used(); int more = System.Diagnostics.Process.GetCurrentProcess().HandleCount - handles; Check("opening the window 20 more times leaks nothing", after - before < 1500000 && more < 60, (after - before) / 1024 + " KB, " + more + " handles, last window still there: " + opened.IsAlive); host.Quit();
         }
     }
 }

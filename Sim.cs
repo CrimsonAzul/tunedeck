@@ -13,7 +13,7 @@ namespace TuneDeck
         public readonly double[] Fan = { 40, 40 };             // what the fans really do, in %
         public bool LaptopFans = true;                         // true = the laptop runs its own fans
         public int ModeNow = 0, Core, Memory, Limit; public CpuPower Plan = new CpuPower { BoostAc = 0, BoostDc = 0, EppAc = 33, EppDc = 50, MaxAc = 0, MaxDc = 0, Epp1Ac = 33, Epp1Dc = 50, Max1Ac = 0, Max1Dc = 0 };
-        public bool IsAdmin = true, Battery, DeadSensors, RefuseFans, RefuseMode, RefuseCurve, RefuseGpu, GpuGone; public bool GpuAsleep { get; set; } public int ModeWrites, CpuWrites; public string PowerMode; public double Zone = 1;       // PowerMode: set = a laptop without ASUS modes
+        public bool IsAdmin = true, Battery, DeadSensors, RefuseFans, RefuseMode, RefuseCurve, RefuseGpu, RefuseLimit, GpuGone; public int RefuseOneFan = -1; public string PlanId = "plan-a"; public readonly Dictionary<string, CpuPower> OtherPlans = new Dictionary<string, CpuPower>(); public bool GpuAsleep { get; set; } public int ModeWrites, CpuWrites; public string PowerMode; public double Zone = 1;       // PowerMode: set = a laptop without ASUS modes
         public FanKind Kind = FanKind.Speed; public int FanWrites;
         readonly string file;                                  // so a second process can see, and undo, what the first one did
 
@@ -47,10 +47,12 @@ namespace TuneDeck
         public bool WritePowerMode(string mode) { PowerMode = mode; Save(); return true; }
         public int GpuClock() { return Math.Min(Limit > 0 ? Limit : 9999, 1700 + Core); }
         public bool SetMode(int mode) { if (RefuseMode) return false; if (PowerMode != null) return WritePowerMode("mode" + mode); ModeWrites++; ModeNow = mode; LaptopFans = true; Save(); return true; }
-        public bool SetFanSpeed(int fan, int percent) { if (RefuseFans) return false; bool first = LaptopFans; LaptopFans = false; Fan[fan] = percent; FanWrites++; if (first) Save(); return true; }
+        public void SwitchPlan(string id, CpuPower values) { OtherPlans[PlanId] = Plan; CpuPower had; Plan = OtherPlans.TryGetValue(id, out had) ? had : values; PlanId = id; }
+        public string PlanNow() { return PlanId; }
+        public bool SetFanSpeed(int fan, int percent) { if (RefuseFans || fan == RefuseOneFan) return false; bool first = LaptopFans; LaptopFans = false; Fan[fan] = percent; FanWrites++; if (first) Save(); return true; }
         public bool SetFanCurve(int fan, Curve c) { if (RefuseCurve) return false; LaptopFans = false; Save(); return true; }
-        public CpuPower ReadCpu() { return CpuPower.Parse(Plan.ToString()); }
-        public bool WriteCpu(CpuPower p) { CpuWrites++; Plan = CpuPower.Parse(p.ToString()); Save(); return true; }
+        public CpuPower ReadCpu() { var c = CpuPower.Parse(Plan.ToString()); c.Plan = PlanId; return c; }
+        public bool WriteCpu(CpuPower p) { CpuWrites++; var c = CpuPower.Parse(p.ToString()); if (p.Plan != null && p.Plan != PlanId) OtherPlans[p.Plan] = c; else Plan = c; Save(); return true; }
         public bool ReadGpu(out int core, out int memory) { if (!GpuGone) GpuAsleep = false; core = Core; memory = Memory; return !GpuGone; }
         public string WriteGpu(int core, int memory)
         {
@@ -60,7 +62,7 @@ namespace TuneDeck
             if (RefuseGpu) return "NVIDIA refused the clocks (-1)";
             Core = core; Memory = memory; Save(); return null;
         }
-        public string WriteGpuLimit(int mhz) { if (!IsAdmin) return mhz == 0 ? null : "the GPU speed limit needs administrator rights"; Limit = mhz; Save(); return null; }
+        public string WriteGpuLimit(int mhz) { if (RefuseLimit && mhz > 0) return "this GPU has no speed limit"; if (!IsAdmin) return mhz == 0 ? null : "the GPU speed limit needs administrator rights"; Limit = mhz; Save(); return null; }
         public GpuLive ReadGpuLive() { return GpuAsleep ? new GpuLive { Asleep = true } : new GpuLive { Use = (int)(GpuLoad * 100), Temp = (int)Gpu, Clock = Math.Min(Limit > 0 ? Limit : 9999, 1700 + Core), Memory = 7001 + Memory, Watts = 25 + GpuLoad * 55, Limits = GpuLoad > 0.9 ? 4UL : 0UL }; }
         public void CpuLive(out int use, out int mhz) { use = (int)(CpuLoad * 100); mhz = Plan.BoostAc > 0 ? 4300 : 3200; if (Plan.MaxAc > 0) mhz = Math.Min(mhz, Plan.MaxAc); }
         public bool OnBattery() { return Battery; }

@@ -1,5 +1,5 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="TuneDeck" Width="1140" Height="770" MinWidth="980" MinHeight="660" WindowStartupLocation="CenterScreen"
+        Title="TuneDeck" Width="1180" Height="770" MinWidth="860" MinHeight="480" WindowStartupLocation="CenterScreen"
         Background="#121212" Foreground="#EFEFEF" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Window.Resources>
     <SolidColorBrush x:Key="Ink" Color="#EFEFEF"/><SolidColorBrush x:Key="Soft" Color="#9C9C9C"/><SolidColorBrush x:Key="Card" Color="#191919"/>
@@ -108,7 +108,7 @@
       </StackPanel></Border>
     </StackPanel></ScrollViewer>
 
-    <Grid x:Name="MainView" Grid.Column="1" Margin="14,16,18,16">
+    <ScrollViewer x:Name="MainView" Grid.Column="1" Margin="14,16,10,16" VerticalScrollBarVisibility="Auto"><Grid Margin="0,0,8,0" MinHeight="560" Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 
       <DockPanel>
@@ -136,7 +136,7 @@
         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="338"/></Grid.ColumnDefinitions>
         <Border Style="{StaticResource CardBox}">
           <DockPanel>
-            <DockPanel DockPanel.Dock="Top" LastChildFill="False"><CheckBox x:Name="OwnFans" DockPanel.Dock="Right" Content="Use my curve"/>
+            <DockPanel DockPanel.Dock="Top" LastChildFill="False">
               <StackPanel x:Name="Tabs" Orientation="Horizontal"><RadioButton x:Name="TabFans" GroupName="tab" Style="{StaticResource Tab}" IsChecked="True" Content="Fan curve" Margin="0,0,18,0"/><RadioButton x:Name="TabHeat" GroupName="tab" Style="{StaticResource Tab}" Content="Temperature limit"/></StackPanel>
             </DockPanel>
             <Grid>
@@ -150,13 +150,14 @@
               <Border x:Name="HistoryHost"/>
             </DockPanel>
             <DockPanel x:Name="FanView">
-            <DockPanel DockPanel.Dock="Top" Margin="0,8,0,4">
-              <CheckBox x:Name="BothFans" DockPanel.Dock="Right" Content="Fans work together" ToolTip="Both fans follow whichever chip needs more cooling. In most laptops they cool the same heatpipes, so this usually cools better for the same noise."/>
-              <Border Style="{StaticResource SegBox}" Margin="0" HorizontalAlignment="Left"><StackPanel Orientation="Horizontal">
-                <RadioButton x:Name="EditCpu" GroupName="edit" Style="{StaticResource Seg}" MinWidth="92" IsChecked="True"><StackPanel Orientation="Horizontal"><Ellipse Width="9" Height="9" Fill="#3987E5" Margin="0,1,7,0"/><TextBlock Text="CPU fan"/></StackPanel></RadioButton>
-                <RadioButton x:Name="EditGpu" GroupName="edit" Style="{StaticResource Seg}" MinWidth="92"><StackPanel Orientation="Horizontal"><Ellipse Width="9" Height="9" Fill="#D95926" Margin="0,1,7,0"/><TextBlock Text="GPU fan"/></StackPanel></RadioButton>
+            <WrapPanel DockPanel.Dock="Top" Margin="0,6,0,2">
+              <Border Style="{StaticResource SegBox}" Margin="0,2,14,2"><StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="EditCpu" GroupName="edit" Style="{StaticResource Seg}" MinWidth="84" IsChecked="True"><StackPanel Orientation="Horizontal"><Ellipse Width="9" Height="9" Fill="#3987E5" Margin="0,1,7,0"/><TextBlock Text="CPU fan"/></StackPanel></RadioButton>
+                <RadioButton x:Name="EditGpu" GroupName="edit" Style="{StaticResource Seg}" MinWidth="84"><StackPanel Orientation="Horizontal"><Ellipse Width="9" Height="9" Fill="#D95926" Margin="0,1,7,0"/><TextBlock Text="GPU fan"/></StackPanel></RadioButton>
               </StackPanel></Border>
-            </DockPanel>
+              <CheckBox x:Name="OwnFans" Content="Use my curve" Margin="0,4,14,4"/>
+              <CheckBox x:Name="BothFans" Content="Fans work together" Margin="0,4,0,4" ToolTip="Both fans follow whichever chip needs more cooling. In most laptops they cool the same heatpipes, so this usually cools better for the same noise."/>
+            </WrapPanel>
             <DockPanel DockPanel.Dock="Bottom">
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Bottom"><Button x:Name="PreQuiet" Style="{StaticResource Quiet}" Content="Quiet"/><Button x:Name="PreNormal" Style="{StaticResource Quiet}" Content="Normal"/><Button x:Name="PreCool" Style="{StaticResource Quiet}" Content="Cool"/></StackPanel>
               <TextBlock x:Name="CurveHint" Style="{StaticResource S}" VerticalAlignment="Center"/>
@@ -199,6 +200,6 @@
           <WrapPanel x:Name="Games" VerticalAlignment="Center"/>
         </DockPanel>
       </Border>
-    </Grid>
+    </Grid></ScrollViewer>
   </Grid>
 </Window>

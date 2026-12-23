@@ -28,16 +28,17 @@ This doesn't need an ASUS laptop. Without ASUS modes, TuneDeck uses Windows' own
 
 ### Programs that interfere
 
-Armoury Crate, G-Helper, ThrottleStop, MSI Afterburner and a few others change the same settings. TuneDeck tells you when one is running and can close them all with one click. ASUS's services are switched off so they stay off, and Settings has a button to turn them back on. Only services that get in the way are touched. It can also close interfering programs by itself while a profile is on.
+Armoury Crate, G-Helper, ThrottleStop, MSI Afterburner and a few others change the same settings. TuneDeck tells you when one is running and can close them all with one click. ASUS's services are switched off so they stay off, and Settings has a button to turn them back on. Settings also shows the ones that are already off. Only services that get in the way are touched. It can also close interfering programs by itself while a profile is on.
 
 ## Safety
 
 - The fans never go below a minimum that rises with temperature (25% at 75°C, 80% at 90°C, 100% at 95°C), whatever the curve says.
-- New GPU clocks are undone after 15 seconds unless you press Keep.
+- A new GPU overclock is undone after 15 seconds unless you press Keep. Lower clocks and speed limits don't need that.
 - A GPU that stays at 90°C or more loses its overclock.
-- If the temperature sensors stop answering, or the laptop stops accepting fan speeds, the laptop gets its fans back.
-- A small helper process watches TuneDeck. If TuneDeck crashes or freezes, the helper restores the original settings.
-- After a crash or a power cut, your profile comes back without its GPU clocks until you say yes to them again.
+- If the temperature sensors stop answering, or a fan stops accepting speeds, the laptop gets its fans back.
+- While the laptop sleeps, it controls its own fans.
+- A small helper process watches TuneDeck. If TuneDeck crashes, freezes or is ended in Task Manager, the helper restores the original settings.
+- After a crash or a power cut, your profile comes back without its GPU overclock until you say yes to it again.
 
 ## Install
 
@@ -72,4 +73,6 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Out .\test.exe -Extra .\Se
 .\test.exe test-output
 ```
 
-The results are written to `test-output\result.txt`.
+The results are written to `test-output\result.txt`. They include thousands of random actions with random hardware failures. Add `engine`, `random`, `window` or `monkey` to run only one part.
+
+`tools\crash.ps1` starts the demo, then kills it, ends it with everything it started, or freezes it, and checks that everything is put back.

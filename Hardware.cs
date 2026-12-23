@@ -12,6 +12,8 @@ using System.Text;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]      // never load a library from the program's own folder, which anyone can write to
+
 namespace TuneDeck
 {
     enum FanKind { None, Speed, Curve }      // Speed: the laptop takes one speed at a time, so TuneDeck follows the curve itself
@@ -20,6 +22,7 @@ namespace TuneDeck
     {
         public int BoostAc = -1, BoostDc = -1, EppAc = -1, EppDc = -1, MaxAc = -1, MaxDc = -1;       // -1 = leave alone
         public int Epp1Ac = -1, Epp1Dc = -1, Max1Ac = -1, Max1Dc = -1;                               // the same for the fast cores of CPUs with two kinds of cores
+        public string Plan;                                                                          // the power plan these belong to, null = the active one
         public static CpuPower Same(int boost, int epp, int max) { return new CpuPower { BoostAc = boost, BoostDc = boost, EppAc = epp, EppDc = epp, MaxAc = max, MaxDc = max, Epp1Ac = epp, Epp1Dc = epp, Max1Ac = max, Max1Dc = max }; }
         public override string ToString() { return string.Join(",", new[] { BoostAc, BoostDc, EppAc, EppDc, MaxAc, MaxDc, Epp1Ac, Epp1Dc, Max1Ac, Max1Dc }); }
         public static CpuPower Parse(string s)
@@ -47,7 +50,7 @@ namespace TuneDeck
         bool SetMode(int mode);                                            // 0 balanced (the laptop's normal mode), 1 turbo, 2 silent. Also hands the fans back to the laptop. The mode can be set but not read: asking gives the same number whatever is on
         bool SetFanSpeed(int fan, int percent);
         bool SetFanCurve(int fan, Curve curve);
-        CpuPower ReadCpu(); bool WriteCpu(CpuPower p);
+        CpuPower ReadCpu(); bool WriteCpu(CpuPower p); string PlanNow();
         bool ReadGpu(out int core, out int memory);
         string WriteGpu(int core, int memory);                             // null = done, otherwise what went wrong
         string WriteGpuLimit(int mhz);                                     // 0 = no limit
@@ -74,20 +77,20 @@ namespace TuneDeck
             BitConverter.GetBytes(method).CopyTo(b, 0); BitConverter.GetBytes(4 + data.Length).CopyTo(b, 4); BitConverter.GetBytes(device).CopyTo(b, 8); data.CopyTo(b, 12);
             lock (gate) return DeviceIoControl(atk, 0x0022240C, b, b.Length, o, o.Length, out got, IntPtr.Zero) ? o : null;
         }
-        int Read(uint device) { var o = Call(Get, device, new byte[4]); if (o == null) return -1; int v = BitConverter.ToInt32(o, 0); return (v & 0x10000) != 0 ? v & 0xFFFF : -1; }
+        int Read(uint device) { var o = Call(Get, device, new byte[4]); if (o == null) return -1; int v = BitConverter.ToInt32(o, 0); return v > 0 && (v & 0x10000) != 0 ? v & 0xFFFF : -1; }       // some models answer -2 for "not here"
         bool Write(uint device, byte[] data) { var o = Call(Set, device, data); return o != null && BitConverter.ToInt32(o, 0) == 1; }
 
         static int Sane(int t) { return t > 0 && t < 125 ? t : -1; }
         public int CpuTemp() { int t = Sane(Read(DevCpuTemp)); return t >= 0 ? t : ZoneTemp(); }
         // The ASUS sensor for the GPU can lag behind or read low, so NVIDIA's own reading counts too, and the hotter one wins.
         // Asking NVIDIA keeps the GPU awake, so while it does nothing TuneDeck looks away for 20 s at a time to let it fall asleep.
-        int idleChecks; DateTime lookAgain; bool watched;
+        int idleChecks; DateTime lookAgain; GpuLive lastLive = new GpuLive();
         public int GpuTemp()
         {
             int asus = Sane(Read(DevGpuTemp)); uint t; Util u;
             if (!HasNvidia || DateTime.UtcNow < lookAgain || Asleep() || !OpenNvml() || nvmlDeviceGetTemperature(dev, 0, out t) != 0) return asus;
             idleChecks = nvmlDeviceGetUtilizationRates(dev, out u) == 0 && u.Gpu == 0 ? idleChecks + 1 : 0;
-            if (idleChecks >= 5 && !watched) { idleChecks = 0; lookAgain = DateTime.UtcNow.AddSeconds(20); CloseLive(); }
+            if (idleChecks >= 5) { idleChecks = 0; lookAgain = DateTime.UtcNow.AddSeconds(20); CloseLive(); }
             return Math.Max(asus, Sane((int)t));
         }
         public int FanRpm(int fan) { int v = Read(DevRpm[fan]); return v < 0 || v > 120 ? -1 : v * 100; }
@@ -104,8 +107,8 @@ namespace TuneDeck
         [DllImport("powrprof")] static extern uint PowerSetActiveOverlayScheme(Guid mode);
         public string ReadPowerMode() { Guid g; try { return AsusModes || PowerGetActualOverlayScheme(out g) != 0 ? null : g.ToString(); } catch (EntryPointNotFoundException) { return null; } }
         public bool WritePowerMode(string mode) { Guid g; try { return Guid.TryParse(mode, out g) && PowerSetActiveOverlayScheme(g) == 0; } catch (EntryPointNotFoundException) { return false; } }
-        public bool SetFanSpeed(int fan, int percent) { byte v = (byte)(Math.Max(0, Math.Min(100, percent)) * 255 / 100); return Write(DevSpeed[fan], new[] { v, v }); }
-        public bool SetFanCurve(int fan, Curve c) { return Write(DevCurve[fan], c.ToEight()); }
+        public bool SetFanSpeed(int fan, int percent) { if (fan == 1 && !secondFan) return true; byte v = (byte)(Math.Max(0, Math.Min(100, percent)) * 255 / 100); return Write(DevSpeed[fan], new[] { v, v }); }
+        public bool SetFanCurve(int fan, Curve c) { return fan == 1 && !secondFan || Write(DevCurve[fan], c.ToEight()); }
 
         // ---------- set-up ----------
         public string Model { get; private set; }
@@ -114,6 +117,12 @@ namespace TuneDeck
         public bool Admin { get; private set; }
         public int GpuMaxClock { get; private set; }
 
+        bool secondFan;                                                    // thin laptops can have just one
+        public static bool LooksLikeCurve(byte[] b)                        // 8 rising temperatures, then 8 speeds up to 100%. Models without curves answer with zeros or an error number
+        {
+            if (b == null || b.Length < 16 || b[0] == 0 || b[7] > 110 || b.Skip(8).All(x => x == 0)) return false;
+            for (int i = 0; i < 8; i++) if (b[i + 8] > 100 || i > 0 && b[i] < b[i - 1]) return false; return true;
+        }
         public static bool IsAdmin { get { using (var me = WindowsIdentity.GetCurrent()) return new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator); } }
         public RealHardware()
         {
@@ -121,8 +130,8 @@ namespace TuneDeck
             Model = (Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName", "") as string ?? "").Split('_')[0];
             Admin = IsAdmin;
             rog = Read(DevMode) >= 0; vivo = !rog && Read(DevVivoMode) >= 0;
-            var curve = Call(Get, DevCurve[0], new byte[4]);
-            Fans = curve != null && curve.Any(x => x != 0) ? FanKind.Curve : Read(DevSpeed[0]) >= 0 && Read(DevSpeed[1]) >= 0 ? FanKind.Speed : FanKind.None;
+            Fans = LooksLikeCurve(Call(Get, DevCurve[0], new byte[4])) ? FanKind.Curve : Read(DevSpeed[0]) >= 0 ? FanKind.Speed : FanKind.None;
+            secondFan = Fans == FanKind.Curve ? LooksLikeCurve(Call(Get, DevCurve[1], new byte[4])) : Read(DevSpeed[1]) >= 0;
             FindGpuNode();
             HasNvidia = node != 0 || OpenNvapi();                          // may be asleep right now; it is only asked when it's awake
             GpuMaxClock = 2100; uint m;
@@ -151,12 +160,14 @@ namespace TuneDeck
             if (dc >= 0) ok &= PowerWriteDCValueIndex(IntPtr.Zero, ref plan, ref cpuGroup, ref what, (uint)dc) == 0;
             return ok;
         }
-        public CpuPower ReadCpu() { Guid p; if (!Plan(out p)) return new CpuPower(); return new CpuPower { BoostAc = Ac(ref p, ref boost), BoostDc = Dc(ref p, ref boost), EppAc = Ac(ref p, ref epp), EppDc = Dc(ref p, ref epp), MaxAc = Ac(ref p, ref top), MaxDc = Dc(ref p, ref top), Epp1Ac = Ac(ref p, ref epp1), Epp1Dc = Dc(ref p, ref epp1), Max1Ac = Ac(ref p, ref top1), Max1Dc = Dc(ref p, ref top1) }; }
+        public string PlanNow() { Guid p; return Plan(out p) ? p.ToString() : null; }
+        public CpuPower ReadCpu() { Guid p; if (!Plan(out p)) return new CpuPower(); return new CpuPower { Plan = p.ToString(), BoostAc = Ac(ref p, ref boost), BoostDc = Dc(ref p, ref boost), EppAc = Ac(ref p, ref epp), EppDc = Dc(ref p, ref epp), MaxAc = Ac(ref p, ref top), MaxDc = Dc(ref p, ref top), Epp1Ac = Ac(ref p, ref epp1), Epp1Dc = Dc(ref p, ref epp1), Max1Ac = Ac(ref p, ref top1), Max1Dc = Dc(ref p, ref top1) }; }
         public bool WriteCpu(CpuPower c)
         {
-            Guid p; if (!Plan(out p)) return false;
+            Guid now, p; if (!Plan(out now)) return false; if (!Guid.TryParse(c.Plan, out p)) p = now;
             bool ok = Put(ref p, ref boost, c.BoostAc, c.BoostDc) & Put(ref p, ref epp, c.EppAc, c.EppDc) & Put(ref p, ref top, c.MaxAc, c.MaxDc);
             Put(ref p, ref epp1, c.Epp1Ac, c.Epp1Dc); Put(ref p, ref top1, c.Max1Ac, c.Max1Dc);      // older Windows versions don't have these two
+            if (p != now) return true;                                     // not the plan in use: nothing to switch on, and it may even be gone
             return PowerSetActiveScheme(IntPtr.Zero, ref p) == 0 && ok;        // choosing the same plan again makes Windows use the new values
         }
         public bool OnBattery() { var s = new byte[12]; return GetSystemPowerStatus(s) && s[0] == 0; }
@@ -219,9 +230,8 @@ namespace TuneDeck
         public bool GpuAsleep { get { return Asleep(); } }
         void Wake()                                                        // any question to NVIDIA's driver does it; this one is harmless
         {
-            if (!Asleep()) return; uint t; bool was = watched; if (OpenNvml()) nvmlDeviceGetTemperature(dev, 0, out t);
+            if (!Asleep()) return; uint t; if (OpenNvml()) nvmlDeviceGetTemperature(dev, 0, out t);
             for (int i = 0; i < 30 && Asleep(); i++) System.Threading.Thread.Sleep(100);
-            if (!was) CloseLive();
         }
         bool Asleep()
         {
@@ -307,8 +317,9 @@ namespace TuneDeck
             if (nvml) return true;
             try { if (nvmlInit_v2() != 0) return false; nvml = nvmlDeviceGetHandleByIndex_v2(0, out dev) == 0; if (!nvml) nvmlShutdown(); return nvml; }
             catch (DllNotFoundException) { return false; }
+            catch (EntryPointNotFoundException) { return false; }
         }
-        public void CloseLive() { watched = false; if (nvml) { nvmlShutdown(); nvml = false; } }        // so the GPU can go to sleep while the window is closed
+        public void CloseLive() { if (nvml) { nvmlShutdown(); nvml = false; } }        // so the GPU can go to sleep while the window is closed
 
         public int GpuClock() { uint v; return !Asleep() && OpenNvml() && nvmlDeviceGetClockInfo(dev, 0, out v) == 0 ? (int)v : -1; }
         public string WriteGpuLimit(int mhz)
@@ -316,22 +327,22 @@ namespace TuneDeck
             if (!Admin) return mhz == 0 ? null : "the GPU speed limit needs administrator rights";
             Wake(); if (!OpenNvml()) return mhz == 0 ? null : "the NVIDIA GPU doesn't answer";
             int r = mhz == 0 ? nvmlDeviceResetGpuLockedClocks(dev) : nvmlDeviceSetGpuLockedClocks(dev, 0, (uint)Math.Max(Limits.GpuLimitMin, mhz));
-            return r == 0 ? null : "NVIDIA refused the speed limit (" + r + ")";
+            return r == 0 || r == 3 && mhz == 0 ? null : r == 3 ? "this GPU has no speed limit" : "NVIDIA refused the speed limit (" + r + ")";
         }
 
         public GpuLive ReadGpuLive()
         {
             var g = new GpuLive { Asleep = Asleep() }; if (g.Asleep) { CloseLive(); return g; }
+            if (DateTime.UtcNow < lookAgain) return lastLive;       // it does nothing, so leave it alone for a moment (see GpuTemp)
             if (!OpenNvml()) return g;
-            watched = true; lookAgain = DateTime.MinValue;      // the window is open and showing live values anyway
             Util u; uint v; ulong w;
             if (nvmlDeviceGetUtilizationRates(dev, out u) == 0) g.Use = (int)u.Gpu; else { CloseLive(); return g; }
             if (nvmlDeviceGetTemperature(dev, 0, out v) == 0) g.Temp = (int)v;
             if (nvmlDeviceGetClockInfo(dev, 0, out v) == 0) g.Clock = (int)v;
             if (nvmlDeviceGetClockInfo(dev, 2, out v) == 0) g.Memory = (int)v;
             if (nvmlDeviceGetPowerUsage(dev, out v) == 0) g.Watts = v / 1000.0;
-            if (nvmlDeviceGetCurrentClocksThrottleReasons(dev, out w) == 0) g.Limits = w;
-            return g;
+            try { if (nvmlDeviceGetCurrentClocksThrottleReasons(dev, out w) == 0) g.Limits = w; } catch (EntryPointNotFoundException) { }       // not in every driver
+            return lastLive = g;
         }
     }
 }

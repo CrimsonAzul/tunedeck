@@ -30,7 +30,7 @@ namespace TuneDeck
     {
         const double Left = 40, Right = 16, Top = 12, Bottom = 28; const int MinT = 30, MaxT = 100;
         public Curve[] Curves; public int Editing; public bool Off; public int[] Temps = { -1, -1 }, Levels = { -1, -1 };
-        public Action Changed = delegate { }; int drag = -1, sel = -1; Point mouse; bool over;
+        public Action Changed = delegate { }; public object Sync = new object(); int drag = -1, sel = -1; Point mouse; bool over;
         static readonly Typeface face = new Typeface("Segoe UI");
 
         public CurveView() { Focusable = true; FocusVisualStyle = null; ClipToBounds = true; System.Windows.Automation.AutomationProperties.SetName(this, "Fan curve. Tab picks a point, arrow keys move it, Insert adds one, Delete removes it."); }
@@ -87,10 +87,10 @@ namespace TuneDeck
         protected override void OnMouseDown(MouseButtonEventArgs e)
         {
             if (Off || Curves == null) return; var m = e.GetPosition(this); var c = Curves[Editing]; int i = Near(m); Focus(); e.Handled = true;
-            if (e.ChangedButton == MouseButton.Right) { if (i >= 0 && c.Remove(i)) { sel = -1; Changed(); } }
+            if (e.ChangedButton == MouseButton.Right) { bool gone; lock (Sync) gone = i >= 0 && c.Remove(i); if (gone) { sel = -1; Changed(); } }
             else if (e.ChangedButton == MouseButton.Left)
             {
-                if (i < 0 && e.ClickCount == 2 && (i = c.Add(T(m.X))) >= 0) { c.Move(i, c.Points[i][0], P(m.Y)); Changed(); }
+                if (i < 0 && e.ClickCount == 2) { lock (Sync) if ((i = c.Add(T(m.X))) >= 0) c.Move(i, c.Points[i][0], P(m.Y)); if (i >= 0) Changed(); }
                 if (i >= 0) { drag = sel = i; CaptureMouse(); }
             }
             InvalidateVisual();
@@ -98,7 +98,7 @@ namespace TuneDeck
         protected override void OnMouseMove(MouseEventArgs e)
         {
             mouse = e.GetPosition(this); over = true; if (Curves == null) return;
-            if (drag >= 0) { Curves[Editing].Move(drag, T(mouse.X), P(mouse.Y)); Changed(); } else Cursor = !Off && Near(mouse) >= 0 ? Cursors.Hand : Cursors.Arrow;
+            if (drag >= 0 && drag < Curves[Editing].Points.Count) { lock (Sync) Curves[Editing].Move(drag, T(mouse.X), P(mouse.Y)); Changed(); } else Cursor = !Off && Near(mouse) >= 0 ? Cursors.Hand : Cursors.Arrow;
             InvalidateVisual();
         }
         protected override void OnMouseUp(MouseButtonEventArgs e) { drag = -1; ReleaseMouseCapture(); InvalidateVisual(); }
@@ -108,12 +108,15 @@ namespace TuneDeck
         protected override void OnKeyDown(KeyEventArgs e)
         {
             if (Off || Curves == null) return; var c = Curves[Editing]; if (sel < 0 || sel >= c.Points.Count) sel = 0; var p = c.Points[sel]; bool back = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+            lock (Sync)
+            {
             if (e.Key == Key.Tab) { int next = sel + (back ? -1 : 1); if (next < 0 || next >= c.Points.Count) return; sel = next; }       // Tab leaves the chart after the last point
             else if (e.Key == Key.Left) c.Move(sel, p[0] - 1, p[1]); else if (e.Key == Key.Right) c.Move(sel, p[0] + 1, p[1]);
             else if (e.Key == Key.Up) c.Move(sel, p[0], p[1] + 1); else if (e.Key == Key.Down) c.Move(sel, p[0], p[1] - 1);
             else if (e.Key == Key.Delete) { if (c.Remove(sel)) sel = Math.Min(sel, c.Points.Count - 1); }
             else if (e.Key == Key.Insert) { int next = sel + 1 < c.Points.Count ? c.Points[sel + 1][0] : 100, i = c.Add((p[0] + next) / 2); if (i >= 0) sel = i; }
             else return;
+            }
             e.Handled = true; if (e.Key != Key.Tab) Changed(); InvalidateVisual();
         }
     }
@@ -158,7 +161,7 @@ namespace TuneDeck
 
     sealed class Deck
     {
-        readonly Host host; readonly Store store; Window w; Profile cur; bool loading; CurveView chart; HistoryView history; Live seen; List<Found> othersSeen; volatile bool clearing; DispatcherTimer timer, saver; string barState = "", choosing, shownGpu; DateTime chosenAt; bool off; Action barA, barB;
+        readonly Host host; readonly Store store; Window w; Profile cur; bool loading; CurveView chart; HistoryView history; Live seen; List<Found> othersSeen; volatile bool clearing; DispatcherTimer timer, saver; string barState = "", shownGpu; int asked; volatile int served; bool off; Action barA, barB;
         public Action<string> RestartAsAdmin = delegate { };
         public Deck(Host host) { this.host = host; store = host.Store; }
         public Window View { get { return w; } }
@@ -177,11 +180,13 @@ namespace TuneDeck
             barState = ""; onName = null;
             using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Window.xaml")) w = (Window)XamlReader.Load(s);
             w.SourceInitialized += delegate { int on = 1; DwmSetWindowAttribute(new WindowInteropHelper(w).Handle, 20, ref on, 4); };       // dark title bar
+            w.StateChanged += delegate { host.WindowOpen = w.WindowState != WindowState.Minimized; };       // nobody looks at a minimized window, so measure less and let the GPU sleep
+            var room = SystemParameters.WorkArea; if (w.Height > room.Height) w.Height = Math.Max(w.MinHeight, room.Height); if (w.Width > room.Width) w.Width = Math.Max(w.MinWidth, room.Width);      // small or scaled screens
             w.Closed += delegate { timer.Stop(); if (saver.IsEnabled) Flush(); host.WindowOpen = false; w = null; };
             if (host.Demo) w.Title = "TuneDeck (demo: a simulated laptop, nothing real is changed)";
             Get<TextBlock>("Model").Text = host.Hw.Model;
             saver = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) }; saver.Tick += delegate { if (Mouse.LeftButton != MouseButtonState.Pressed) Flush(); };       // not in the middle of a drag
-            chart = new CurveView(); Get<Border>("ChartHost").Child = chart; chart.Changed = Edited; history = new HistoryView(); Get<Border>("HistoryHost").Child = history; seen = null; othersSeen = null;
+            chart = new CurveView { Sync = store }; Get<Border>("ChartHost").Child = chart; chart.Changed = Edited; history = new HistoryView(); Get<Border>("HistoryHost").Child = history; seen = null; othersSeen = null;
 
             var list = Get<ListBox>("List"); list.SelectionChanged += delegate { var it = list.SelectedItem as ListBoxItem; if (it != null && !loading) { Settings(false); Choose((Profile)it.Tag); } }; list.PreviewMouseLeftButtonUp += delegate { Settings(false); };
             Get<Button>("New").Click += delegate { var p = new Profile { Name = Free("New profile") }; lock (store) store.Profiles.Add(p); Fill(); Choose(p); };
@@ -192,7 +197,7 @@ namespace TuneDeck
                 lock (store) { foreach (var r in store.Rules.Where(r => r.Value == cur.Name).Select(r => r.Key).ToArray()) store.Rules.Remove(r); store.Profiles.Remove(cur); }
                 cur = store.Profiles[0]; Fill(); Choose(null);
             };
-            var title = Get<TextBox>("Title"); title.LostKeyboardFocus += delegate { Rename(title.Text); }; title.KeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Enter) { Rename(title.Text); chart.Focus(); } };
+            var title = Get<TextBox>("Title"); title.LostKeyboardFocus += delegate { Rename(title.Text); }; title.KeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Enter) { Rename(title.Text); chart.Focus(); } else if (e.Key == Key.Escape) { title.Text = off ? "Off" : cur.Name; chart.Focus(); } };
             Get<Button>("BarA").Click += delegate { if (barA != null) barA(); Refresh(); }; Get<Button>("BarB").Click += delegate { if (barB != null) barB(); Refresh(); };
 
             Check("OwnFans", v => cur.OwnFans = v); Check("BothFans", v => cur.BothFans = v);
@@ -218,13 +223,13 @@ namespace TuneDeck
             Get<TextBlock>("CantText").Text = (host.Hw.HasNvidia ? "" : "No NVIDIA GPU found. ") + "Not in TuneDeck: power limits in watts, and CPU voltage.";
 
             timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) }; timer.Tick += delegate { Refresh(); }; timer.Start();
-            host.WindowOpen = true; choosing = null; if (cur == null || !store.Profiles.Contains(cur)) cur = store.Profiles[0]; Fill(); Reveal(host.Engine.Active == null ? null : store.Find(host.Engine.Active.Name)); Refresh();
+            host.WindowOpen = true; asked = served; if (cur == null || !store.Profiles.Contains(cur)) cur = store.Profiles[0]; Fill(); var now = host.Engine.Active; Reveal(now == null ? null : store.Find(now.Name)); Refresh();
         }
 
         void Tab()
         {
             bool heat = Get<RadioButton>("TabHeat").IsChecked == true; Get<FrameworkElement>("HeatView").Visibility = heat ? Visibility.Visible : Visibility.Collapsed;
-            Get<FrameworkElement>("FanView").Visibility = Get<CheckBox>("OwnFans").Visibility = heat ? Visibility.Collapsed : Visibility.Visible;
+            Get<FrameworkElement>("FanView").Visibility = heat ? Visibility.Collapsed : Visibility.Visible;
         }
 
         // ---------- the Settings page ----------
@@ -234,7 +239,7 @@ namespace TuneDeck
         void InBackground(string busy, Func<string> work, string done)       // never on the hardware thread: Windows may be waiting for the user's permission
         {
             if (clearing) return; clearing = true; var ui = w.Dispatcher; Get<TextBlock>("ClearText").Text = busy; ShowOthers();
-            System.Threading.Tasks.Task.Run(delegate { string r; try { r = work(); } catch (Exception e) { r = "That didn't work: " + e.Message; } host.Others = host.Rivals.Look(host.Sys.Programs()); return r; })
+            System.Threading.Tasks.Task.Run(delegate { string r; try { r = work(); host.Others = host.Rivals.Look(host.Sys.Programs(), true); } catch (Exception e) { r = "That didn't work: " + e.Message; } return r; })
                 .ContinueWith(t => ui.BeginInvoke(new Action(delegate { clearing = false; if (w == null) return; Get<TextBlock>("ClearText").Text = t.Result ?? done; if (t.Result != null && Get<FrameworkElement>("SettingsView").Visibility != Visibility.Visible) { host.Engine.Message = t.Result; host.Engine.Warning = true; } ShowOthers(); Refresh(); })));
         }
         void ShowOthers()
@@ -242,11 +247,11 @@ namespace TuneDeck
             var box = Get<StackPanel>("Others"); var all = othersSeen = host.Others; box.Children.Clear();
             foreach (var f in all)
             {
-                var row = new DockPanel { Margin = new Thickness(0, 5, 0, 5) }; var s = new TextBlock { Text = f.Running ? "Running" : "Starts with Windows", Foreground = f.Running ? Paint.Warn : Paint.Soft, VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(s, Dock.Right); row.Children.Add(s);
-                var text = new StackPanel(); text.Children.Add(new TextBlock { Text = f.Who.Name + (f.Services.Count > 0 ? "  (service)" : ""), FontWeight = FontWeights.SemiBold }); text.Children.Add(new TextBlock { Text = f.Who.Note, Foreground = Paint.Soft, FontSize = 12, TextWrapping = TextWrapping.Wrap }); row.Children.Add(text); box.Children.Add(row);
+                var row = new DockPanel { Margin = new Thickness(0, 5, 0, 5) }; var s = new TextBlock { Text = f.Running ? "Running" : f.Off ? "Off" : "Starts with Windows", Foreground = f.Running ? Paint.Warn : f.Off ? Paint.Good : Paint.Soft, VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(s, Dock.Right); row.Children.Add(s);
+                var text = new StackPanel(); text.Children.Add(new TextBlock { Text = f.Who.Name + (f.Who.Services.Length > 0 && (f.Off || f.Services.Count > 0) ? "  (service)" : ""), FontWeight = FontWeights.SemiBold }); text.Children.Add(new TextBlock { Text = f.Who.Note, Foreground = Paint.Soft, FontSize = 12, TextWrapping = TextWrapping.Wrap }); row.Children.Add(text); box.Children.Add(row);
             }
-            if (all.Count == 0) box.Children.Add(new TextBlock { Text = "\u2713  Nothing is interfering right now.", Foreground = Paint.Soft });
-            bool admin = !host.Sys.Admin && all.Any(f => f.Services.Count > 0); var close = Get<Button>("ClearAll"); close.Visibility = all.Count > 0 ? Visibility.Visible : Visibility.Collapsed; close.IsEnabled = !clearing; close.Content = admin ? "Close them all (asks for permission)" : "Close them all";
+            bool any = all.Any(f => !f.Off); if (!any) box.Children.Add(new TextBlock { Text = "\u2713  Nothing is interfering right now.", Foreground = Paint.Soft, Margin = new Thickness(0, 5, 0, 0) });
+            bool admin = !host.Sys.Admin && all.Any(f => f.Services.Count > 0); var close = Get<Button>("ClearAll"); close.Visibility = any ? Visibility.Visible : Visibility.Collapsed; close.IsEnabled = !clearing; close.Content = admin ? "Close them all (asks for permission)" : "Close them all";
             var back = Get<Button>("RestoreServices"); back.Visibility = host.Rivals.CanRestore ? Visibility.Visible : Visibility.Collapsed; back.IsEnabled = !clearing;
         }
 
@@ -269,8 +274,9 @@ namespace TuneDeck
         void Choose(Profile p)
         {
             if (saver.IsEnabled) Flush();
-            choosing = p == null ? "" : p.Name; chosenAt = DateTime.UtcNow; Reveal(p); if (p == null) host.Off(); else host.Turn(p);
+            Reveal(p); if (p == null) host.Off(); else host.Turn(p); Asked();
         }
+        void Asked() { int n = ++asked; host.Do(delegate { served = n; }); }       // until the hardware thread has got this far, what is on is older than what the user picked
         void Reveal(Profile p)                       // null = off: the last profile stays visible, greyed out
         {
             off = p == null; var list = Get<ListBox>("List"); loading = true; list.SelectedIndex = off ? 0 : 1 + store.Profiles.IndexOf(p); loading = false;
@@ -284,7 +290,7 @@ namespace TuneDeck
             if (off) return; to = new string(to.Where(c => c != '[' && c != ']' && c != '=' && c != '"' && !char.IsControl(c)).ToArray()).Trim();
             if (to.Length == 0 || to == cur.Name || to == "rules" || to == "options") { Get<TextBox>("Title").Text = cur.Name; return; }
             string old = cur.Name; to = Free(to); lock (store) { cur.Name = to; foreach (var r in store.Rules.Where(r => r.Value == old).Select(r => r.Key).ToArray()) store.Rules[r] = to; }
-            if (host.Engine.Active != null && host.Engine.Active.Name == old) host.Engine.Active.Name = to;
+            string next = to; host.Do(delegate { host.Engine.Rename(old, next); }); Asked();      // after anything that is still waiting with the old name
             Edited(); Fill(); Reveal(cur);
         }
 
@@ -297,9 +303,10 @@ namespace TuneDeck
         }
         void Side()
         {
+            var active = host.Engine.Active; string onNow = active == null ? null : active.Name;
             foreach (ListBoxItem it in Get<ListBox>("List").Items)
             {
-                var p = (Profile)it.Tag; var box = (StackPanel)it.Content; box.Children.Clear(); bool on = p != null && host.Engine.Active != null && host.Engine.Active.Name == p.Name;
+                var p = (Profile)it.Tag; var box = (StackPanel)it.Content; box.Children.Clear(); bool on = p != null && onNow == p.Name;
                 var top = new DockPanel(); if (on) { var t = new TextBlock { Text = "\u25CF On", Foreground = Paint.Good, FontSize = 12, VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(t, Dock.Right); top.Children.Add(t); }
                 top.Children.Add(new TextBlock { Text = p == null ? "Off" : p.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis }); box.Children.Add(top);
                 box.Children.Add(new TextBlock { Text = p == null ? "The laptop decides" : Summary(p), Foreground = Paint.Soft, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -354,9 +361,8 @@ namespace TuneDeck
             var menu = new ContextMenu { PlacementTarget = at, Placement = PlacementMode.Top }; var seen = new HashSet<string>();
             foreach (var p in Process.GetProcesses().OrderBy(p => p.ProcessName))
             {
-                try { if (p.MainWindowHandle == IntPtr.Zero || p.MainWindowTitle.Length == 0) continue; } catch (Exception) { continue; }
-                string exe = p.ProcessName.ToLowerInvariant() + ".exe", title = p.MainWindowTitle; if (exe == "tunedeck.exe" || exe == "explorer.exe" || exe == "applicationframehost.exe" || exe == "textinputhost.exe" || !seen.Add(exe)) continue;
-                var it = new MenuItem { Header = new TextBlock { Text = p.ProcessName + "  (" + (title.Length > 40 ? title.Substring(0, 40) + "\u2026" : title) + ")" } }; it.Click += delegate { lock (store) store.Rules["game:" + exe] = cur.Name; Edited(); }; menu.Items.Add(it);
+                string exe, title; try { if (p.MainWindowHandle == IntPtr.Zero || p.MainWindowTitle.Length == 0) continue; exe = p.ProcessName.ToLowerInvariant() + ".exe"; title = p.MainWindowTitle; } catch (InvalidOperationException) { continue; } catch (System.ComponentModel.Win32Exception) { continue; } if (exe == "tunedeck.exe" || exe == "explorer.exe" || exe == "applicationframehost.exe" || exe == "textinputhost.exe" || !seen.Add(exe)) continue;
+                var it = new MenuItem { Header = new TextBlock { Text = exe.Replace(".exe", "") + "  (" + (title.Length > 40 ? title.Substring(0, 40) + "\u2026" : title) + ")" } }; it.Click += delegate { lock (store) store.Rules["game:" + exe] = cur.Name; Edited(); }; menu.Items.Add(it);
             }
             if (menu.Items.Count == 0) menu.Items.Add(new MenuItem { Header = "Start the game first, then add it here", IsEnabled = false });
             menu.IsOpen = true;
@@ -369,7 +375,7 @@ namespace TuneDeck
 
         public void Refresh()
         {
-            if (w == null || cur == null) return; var l = host.Now; var e = host.Engine; var on = e.Active;
+            if (w == null || cur == null || w.WindowState == WindowState.Minimized) return; var l = host.Now; var e = host.Engine; var on = e.Active;
             Get<TextBlock>("CpuBig").Text = Num(l.CpuTemp, "\u00B0C"); Get<TextBlock>("CpuSub").Text = Num(l.CpuUse, "%") + (l.CpuMhz > 0 ? "  \u00B7  " + (l.CpuMhz / 1000.0).ToString("0.0") + " GHz" : "");
             var g = l.Gpu; Get<TextBlock>("GpuBig").Text = Num(l.GpuTemp >= 0 ? l.GpuTemp : g.Temp, "\u00B0C");
             Get<TextBlock>("GpuSub").Text = g.Asleep ? "Asleep, saving power" : Num(g.Use, "%") + (g.Clock > 0 ? "  \u00B7  " + g.Clock + " MHz" : "") + (g.Watts >= 0 ? "  \u00B7  " + Math.Round(g.Watts) + " W" : ""); Get<TextBlock>("GpuWhy").Text = Held(g.Limits, g.Use);
@@ -378,8 +384,7 @@ namespace TuneDeck
             if (chart.Temps[0] != l.CpuTemp || chart.Temps[1] != l.GpuTemp || !chart.Levels.SequenceEqual(l.Level)) { chart.Temps = new[] { l.CpuTemp, l.GpuTemp }; chart.Levels = on != null && on.Name == cur.Name && Same(on, cur) ? l.Level : new[] { -1, -1 }; chart.InvalidateVisual(); }
 
             string name = on == null ? "" : on.Name; if (name != onName) { onName = name; Side(); }
-            if (choosing != null && (choosing == name || (DateTime.UtcNow - chosenAt).TotalSeconds > 8)) choosing = null;
-            if (choosing == null && name != (off ? "" : cur.Name)) { Reveal(on == null ? null : store.Find(name)); return; }       // a rule, the tray menu or a safety stop changed it
+            if (served == asked && name != (off ? "" : cur.Name)) { var there = on == null ? null : store.Find(name); if (on == null || there != null) { Reveal(there); return; } }       // a rule, the tray menu or a safety stop changed it
             if (shownGpu != cur.GpuKey && !saver.IsEnabled) Show(cur);                                                            // the GPU clocks were undone
             Get<Button>("Delete").IsEnabled = store.Profiles.Count > 1;
 

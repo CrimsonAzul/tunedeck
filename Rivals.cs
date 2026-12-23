@@ -24,7 +24,7 @@ namespace TuneDeck
     }
 
     sealed class Rival { public string Name, Note; public string[] Programs = { }, Services = { }; }
-    sealed class Found { public Rival Who; public List<string> Programs = new List<string>(), Services = new List<string>(); public bool Running; }
+    sealed class Found { public Rival Who; public List<string> Programs = new List<string>(), Services = new List<string>(); public bool Running, Off; }      // Off: installed, but its services are switched off
 
     sealed class Rivals
     {
@@ -49,15 +49,16 @@ namespace TuneDeck
         string Saved { get { return store.PathOf("services.ini"); } }
         public bool CanRestore { get { return File.Exists(Saved); } }
 
-        public List<Found> Look(ICollection<string> running)
+        // andOff: also list what is installed but switched off, for the Settings page
+        public List<Found> Look(ICollection<string> running, bool andOff = false)
         {
             var all = new List<Found>();
             foreach (var r in Known)
             {
-                var f = new Found { Who = r, Programs = r.Programs.Where(running.Contains).ToList() };
-                foreach (var s in r.Services) { int start = sys.ServiceStart(s); if (start < 0) continue; bool on = sys.ServiceRuns(s); if (on || start == 2) f.Services.Add(s); f.Running |= on; }
-                f.Running |= f.Programs.Count > 0;
-                if (f.Programs.Count + f.Services.Count > 0) all.Add(f);
+                var f = new Found { Who = r, Programs = r.Programs.Where(running.Contains).ToList() }; bool installed = false;
+                foreach (var s in r.Services) { int start = sys.ServiceStart(s); if (start < 0) continue; installed = true; bool on = sys.ServiceRuns(s); if (on || start == 2) f.Services.Add(s); f.Running |= on; }
+                f.Running |= f.Programs.Count > 0; f.Off = f.Programs.Count + f.Services.Count == 0;
+                if (!f.Off || andOff && installed) all.Add(f);
             }
             return all;
         }
@@ -120,7 +121,12 @@ namespace TuneDeck
         }
 
         [DllImport("advapi32", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ChangeServiceConfigW(SafeHandle service, uint type, uint start, uint error, string path, string group, IntPtr tag, string depends, string account, string password, string display);
-        static T Ask<T>(string name, T missing, Func<ServiceController, T> ask) { using (var s = new ServiceController(name)) try { return ask(s); } catch (InvalidOperationException) { return missing; } catch (Win32Exception) { return missing; } }
+        static readonly Dictionary<string, DateTime> absent = new Dictionary<string, DateTime>();       // asking for a service that isn't installed is slow, so once a minute is enough
+        static T Ask<T>(string name, T missing, Func<ServiceController, T> ask)
+        {
+            lock (absent) { DateTime t; if (absent.TryGetValue(name, out t) && (DateTime.UtcNow - t).TotalSeconds < 60) return missing; }
+            using (var s = new ServiceController(name)) try { return ask(s); } catch (InvalidOperationException e) { var w = e.InnerException as Win32Exception; if (w != null && w.NativeErrorCode == 1060) lock (absent) absent[name] = DateTime.UtcNow; return missing; } catch (Win32Exception) { return missing; }
+        }
         public bool ServiceRuns(string name) { return Ask(name, false, s => s.Status == ServiceControllerStatus.Running || s.Status == ServiceControllerStatus.StartPending); }
         public int ServiceStart(string name) { return Ask(name, -1, s => (int)s.StartType); }
         public bool SetService(string name, int start, bool run)

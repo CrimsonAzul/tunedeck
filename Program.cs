@@ -14,7 +14,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("TuneDeck")]
 [assembly: AssemblyDescription("Fan curves, CPU and GPU tuning for ASUS laptops")]
-[assembly: AssemblyVersion("0.2.1.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
 
 namespace TuneDeck
 {
@@ -61,11 +61,11 @@ namespace TuneDeck
                     if (now - lastSlow >= 4)
                     {
                         lastSlow = now;
-                        bool close = Engine.Active != null && Store.Options.ContainsKey("autoclose");
-                        if (WindowOpen || close || Store.Rules.Keys.ToArray().Any(k => k.StartsWith("game:"))) Running = Sys.Programs();
-                        if (WindowOpen || close) Others = Rivals.Look(Running);
+                        bool close, games; lock (Store) { close = Engine.Active != null && Store.Options.ContainsKey("autoclose"); games = Store.Rules.Keys.Any(k => k.StartsWith("game:")); }
+                        if (WindowOpen || close || games) Running = Sys.Programs();
+                        if (WindowOpen || close) Others = Rivals.Look(Running, WindowOpen);
                         if (close) foreach (var x in Others.SelectMany(o => o.Programs)) if (!stubborn.Contains(x) && !Sys.Close(x)) stubborn.Add(x);
-                        lock (Store) Engine.Auto(Running);
+                        Engine.Auto(Running);
                         if (Engine.Active != null && beat != null && (guard == null || guard.HasExited)) StartGuard();
                     }
                     if (WindowOpen) Look(); else if (wasOpen) Hw.CloseLive();
@@ -75,7 +75,8 @@ namespace TuneDeck
             }
         }
         void Try(Action a) { try { a(); } catch (Exception e) { Engine.Message = "Something went wrong: " + e.Message; Engine.Warning = true; Log(e.ToString()); } }
-        void Log(string s) { try { File.AppendAllText(Store.PathOf("errors.log"), DateTime.Now.ToString("s") + " " + s + Environment.NewLine); } catch (IOException) { } }
+        string lastError; // the same error every second would fill the disk
+        public void Log(string s) { if (s == lastError) return; lastError = s; try { var f = new FileInfo(Store.PathOf("errors.log")); if (f.Exists && f.Length > 200000) f.Delete(); File.AppendAllText(Store.PathOf("errors.log"), DateTime.Now.ToString("s") + " " + s + Environment.NewLine); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
 
         void Look()
         {
@@ -87,13 +88,20 @@ namespace TuneDeck
         readonly HashSet<string> stubborn = new HashSet<string>();                 // couldn't be closed without administrator rights, so don't keep trying
 
         // ---------- the helper ----------
+        // Started through a third copy that ends at once. That way the helper doesn't count as a child of this program, and "End task" can't take both down together.
         bool StartGuard()
         {
-            string name = "TuneDeckBeat" + Process.GetCurrentProcess().Id;
-            if (beat == null) beat = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + name);
-            try { guard = Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "--guard " + Process.GetCurrentProcess().Id + (Demo ? " --demo" : "") + " --folder \"" + folder.TrimEnd('\\') + "\"") { UseShellExecute = false }); return true; }
+            if (guard != null && !guard.HasExited) return true; int me = Process.GetCurrentProcess().Id;
+            if (beat == null) beat = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\TuneDeckBeat" + me);
+            try
+            {
+                using (var p = Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "--start-guard " + GuardArguments(me, Demo, folder)) { UseShellExecute = false })) { if (!p.WaitForExit(8000) || p.ExitCode <= 0) { Log("The safety helper didn't start"); return false; } guard = Process.GetProcessById(p.ExitCode); }
+                return true;
+            }
             catch (Exception e) { Log(e.ToString()); return false; }
         }
+        static string GuardArguments(int pid, bool demo, string folder) { return pid + (demo ? " --demo" : "") + " --folder \"" + folder.TrimEnd('\\') + "\""; }
+        public static int LaunchGuard(int pid, bool demo, string folder) { using (var p = Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "--guard " + GuardArguments(pid, demo, folder)) { UseShellExecute = false })) return p.Id; }
         bool StopGuard() { if (guard != null) { try { if (!guard.HasExited) guard.Kill(); } catch (Exception) { } guard.Dispose(); guard = null; } return true; }
 
         public void Shutdown() { var done = new ManualResetEvent(false); Do(delegate { try { Engine.ShuttingDown(); } finally { done.Set(); } }); done.WaitOne(4000); }
@@ -126,6 +134,20 @@ namespace TuneDeck
         }
     }
 
+    // Windows' own notice that the laptop goes to sleep or wakes up. The answer has to come before it sleeps, so this doesn't wait in any queue.
+    sealed class SleepWatch
+    {
+        delegate uint Notice(IntPtr context, uint what, IntPtr data);
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] struct Subscription { public Notice Callback; public IntPtr Context; }
+        [System.Runtime.InteropServices.DllImport("powrprof")] static extern uint PowerRegisterSuspendResumeNotification(uint flags, ref Subscription who, out IntPtr handle);
+        Subscription mine; readonly IntPtr handle; public readonly bool Works;
+        public SleepWatch(Action sleeping, Action awake)
+        {
+            mine = new Subscription { Callback = delegate(IntPtr c, uint what, IntPtr d) { try { if (what == 4) sleeping(); else if (what == 7 || what == 18) awake(); } catch (Exception) { } return 0; } };
+            try { Works = PowerRegisterSuspendResumeNotification(2, ref mine, out handle) == 0; } catch (EntryPointNotFoundException) { }
+        }
+    }
+
     static class Program
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -141,12 +163,13 @@ namespace TuneDeck
             bool demo = Has(args, "--demo"); string folder = Arg(args, "--folder") ?? (demo ? Path.Combine(Path.GetTempPath(), "TuneDeckDemo") : Path.GetDirectoryName(Exe));
             Directory.CreateDirectory(folder);
             Func<IHardware> hardware = delegate { return demo ? (IHardware)new SimHardware(Path.Combine(folder, "sim.ini")) : new RealHardware(); };
-            int pid; if (int.TryParse(Arg(args, "--guard"), out pid)) { Host.Guard(pid, folder, hardware); return; }
+            int pid; if (int.TryParse(Arg(args, "--start-guard"), out pid)) { Environment.ExitCode = Host.LaunchGuard(pid, demo, folder); return; }
+            if (int.TryParse(Arg(args, "--guard"), out pid)) { Host.Guard(pid, folder, hardware); return; }
             if (Has(args, "--clear") || Has(args, "--restore-services"))          // started as administrator by the Settings page, for just this
             {
                 var r = new Rivals(new RealSystem(RealHardware.IsAdmin, folder), new Store(folder)); Environment.ExitCode = Has(args, "--clear") ? r.ClearHere() : r.RestoreHere(); return;
             }
-            if (int.TryParse(Arg(args, "--after"), out pid)) try { Process.GetProcessById(pid).WaitForExit(10000); } catch (ArgumentException) { }
+            if (int.TryParse(Arg(args, "--after"), out pid)) try { Process.GetProcessById(pid).WaitForExit(20000); } catch (ArgumentException) { } catch (System.ComponentModel.Win32Exception) { }
 
             string name = demo ? "TuneDeckDemo" : "TuneDeck"; bool first, isNew, leave = Has(args, "--quit");
             EventWaitHandle show, bye; Mutex one;
@@ -157,7 +180,7 @@ namespace TuneDeck
 
             var hw = hardware(); var store = new Store(folder); store.FitTo(hw);
             ISystem sys = demo ? (ISystem)new SimSystem((s, what) => what == "--clear" ? new Rivals(s, store).ClearHere() : new Rivals(s, store).RestoreHere()) : new RealSystem(hw.Admin, folder);
-            try { store.Save(); } catch (Exception e) { MessageBox.Show("TuneDeck can't save its settings in its own folder:\n" + e.Message, "TuneDeck"); return; }
+            try { store.Save(); } catch (Exception e) { MessageBox.Show("TuneDeck can't save its settings in its own folder, so it can't run from there. Move it to a folder of your own.\n\n" + e.Message, "TuneDeck"); return; }
             Engine.Rescue(hw, store);                                       // if the laptop lost power while TuneDeck was in control
             var host = new Host(hw, store, folder, demo, true, sys); if (host.Engine.LastEndedBadly) { host.Engine.Distrust(); host.Engine.ClearMarks(); }
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -165,36 +188,44 @@ namespace TuneDeck
             using (var tray = new Forms.NotifyIcon { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Exe), Text = "TuneDeck", Visible = true })
             {
                 bool quitting = false;
-                Action<string> quit = delegate(string again) { if (quitting) return; quitting = true; tray.Visible = false; deck.Close(); host.Quit(); if (again != null) try { Process.Start(new ProcessStartInfo(Exe, again) { Verb = "runas" }); } catch (System.ComponentModel.Win32Exception) { Process.Start(Exe, "--show"); } app.Shutdown(); };
-                deck.RestartAsAdmin = delegate(string profile) { quit("--after " + Process.GetCurrentProcess().Id + " --use \"" + profile + "\"" + (demo ? " --demo" : "") + " --folder \"" + folder.TrimEnd('\\') + "\""); };
+                Action quit = delegate { if (quitting) return; quitting = true; tray.Visible = false; deck.Close(); host.Quit(); app.Shutdown(); };
+                Func<string, bool> restart = delegate(string again) { try { Process.Start(new ProcessStartInfo(Exe, again) { Verb = "runas" }).Dispose(); } catch (System.ComponentModel.Win32Exception) { return false; } quit(); return true; };       // the user can still say no, and then nothing happens; the new one waits for this one to end
+                deck.RestartAsAdmin = delegate(string profile) { restart("--after " + Process.GetCurrentProcess().Id + " --use \"" + profile + "\"" + (demo ? " --demo" : "") + " --folder \"" + folder.TrimEnd('\\') + "\""); };
                 var menu = new Forms.ContextMenu();
                 menu.Popup += delegate
                 {
                     menu.MenuItems.Clear(); var active = host.Engine.Active;
                     foreach (var p in store.Profiles.ToArray()) { var it = p; menu.MenuItems.Add(new Forms.MenuItem(p.Name, delegate { host.Turn(it); }) { RadioCheck = true, Checked = active != null && active.Name == p.Name }); }
                     menu.MenuItems.Add(new Forms.MenuItem("Off (the laptop decides)", delegate { host.Off(); }) { RadioCheck = true, Checked = active == null });
-                    menu.MenuItems.Add("-"); menu.MenuItems.Add("Open TuneDeck", delegate { deck.Open(); }); if (!demo) menu.MenuItems.Add("Check for updates", delegate { Updater.Look(true); }); menu.MenuItems.Add("Exit", delegate { quit(null); });
+                    menu.MenuItems.Add("-"); menu.MenuItems.Add("Open TuneDeck", delegate { deck.Open(); }); if (!demo) menu.MenuItems.Add("Check for updates", delegate { Updater.Look(true); }); menu.MenuItems.Add("Exit", delegate { quit(); });
                 };
                 menu.MenuItems.Add("-");                                    // an empty menu would never open
                 tray.ContextMenu = menu; tray.MouseClick += delegate(object s, Forms.MouseEventArgs e) { if (e.Button == Forms.MouseButtons.Left) deck.Open(); };
 
-                var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; bool told = false;
+                var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; string told = null;
                 timer.Tick += delegate
                 {
-                    if (show.WaitOne(0)) deck.Open(); if (bye.WaitOne(0)) { quit(null); return; }
+                    if (show.WaitOne(0)) deck.Open(); if (bye.WaitOne(0)) { quit(); return; }
                     var a = host.Engine.Active; string t = "TuneDeck: " + (a == null ? "off" : a.Name) + (host.Engine.CpuTemp > 0 ? "\nCPU " + host.Engine.CpuTemp + "\u00B0C" : "") + (host.Engine.GpuTemp > 0 ? "  GPU " + host.Engine.GpuTemp + "\u00B0C" : "");
-                    if (tray.Text != t) tray.Text = t;
-                    if (host.Engine.Warning && !host.WindowOpen) { if (!told) tray.ShowBalloonTip(6000, "TuneDeck", host.Engine.Message, Forms.ToolTipIcon.Warning); told = true; } else told = false;
+                    if (t.Length > 63) t = t.Substring(0, 63); if (tray.Text != t) tray.Text = t;          // Windows allows no more
+                    string news = host.Engine.Warning ? host.Engine.Message : null; if (news != told) { told = news; if (!string.IsNullOrEmpty(news) && !host.WindowOpen) tray.ShowBalloonTip(6000, "TuneDeck", news, Forms.ToolTipIcon.Warning); }
                 };
                 timer.Start();
-                SystemEvents.PowerModeChanged += delegate(object s, PowerModeChangedEventArgs e) { if (e.Mode != PowerModes.Suspend) host.Do(delegate { host.Engine.Reapply(); }); };
+                bool battery = hw.OnBattery();                                // Windows also reports every percent of battery, which needs nothing
+                SystemEvents.PowerModeChanged += delegate(object s, PowerModeChangedEventArgs e)
+                {
+                    if (e.Mode == PowerModes.Suspend) host.Engine.Sleeping(); else if (e.Mode == PowerModes.Resume) host.Do(host.Engine.AwakeAgain);
+                    else { bool now = hw.OnBattery(); if (now != battery) { battery = now; host.Do(host.Engine.Reapply); } }
+                };
+                var sleep = new SleepWatch(host.Engine.Sleeping, delegate { host.Do(host.Engine.AwakeAgain); });      // laptops that never fully sleep don't always tell programs the usual way
                 app.SessionEnding += delegate { host.Shutdown(); };
+                app.DispatcherUnhandledException += delegate(object s, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e) { host.Log(e.Exception.ToString()); e.Handled = true; };      // a hiccup in the window shouldn't end the fan control
                 AppDomain.CurrentDomain.UnhandledException += delegate { host.Quit(); };
                 host.Start();
                 string use = Arg(args, "--use"); var chosen = use == null ? null : store.Find(use); if (chosen != null) host.Turn(chosen); else host.TurnOnLast();
                 if (!Has(args, "--tray")) deck.Open();
-                if (!demo) Updater.Begin("--folder \"" + folder.TrimEnd('\\') + "\"");
-                app.Run();
+                if (!demo) Updater.Begin(delegate { return "--folder \"" + folder.TrimEnd('\\') + "\"" + (host.WindowOpen ? "" : " --tray"); });
+                app.Run(); GC.KeepAlive(sleep);
             }
             GC.KeepAlive(one);
         }
