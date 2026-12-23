@@ -20,7 +20,7 @@ namespace TuneDeck
     static class Paint
     {
         public static Brush Of(string hex) { var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); b.Freeze(); return b; }
-        public static readonly Brush Ink = Of("#EFEFEF"), Soft = Of("#9C9C9C"), Card = Of("#191919"), Grid = Of("#2C2C2C"), Zone = Of("#242424"), Tip = Of("#333333"), Good = Of("#0AAC23"), Warn = Of("#FAB219");
+        public static readonly Brush Ink = Of("#EFEFEF"), Soft = Of("#9C9C9C"), Card = Of("#191919"), Grid = Of("#2C2C2C"), Tip = Of("#333333"), Good = Of("#0AAC23"), Warn = Of("#FAB219");
         public static readonly Brush[] Fan = { Of("#3987E5"), Of("#D95926") };
         public static readonly string[] FanName = { "CPU fan", "GPU fan" };
     }
@@ -29,8 +29,8 @@ namespace TuneDeck
     sealed class CurveView : FrameworkElement
     {
         const double Left = 40, Right = 16, Top = 12, Bottom = 28; const int MinT = 30, MaxT = 100;
-        public Curve[] Curves; public int Editing; public bool Off; public int[] Temps = { -1, -1 }, Levels = { -1, -1 };
-        public Action Changed = delegate { }; public object Sync = new object(); int drag = -1, sel = -1; Point mouse; bool over;
+        public Curve[] Curves; public int Editing; public bool Off, Both; public int[] Temps = { -1, -1 }, Levels = { -1, -1 };      // Both: the fans work together, so one speed is for the two of them
+        public Action Changed = delegate { }; public object Sync = new object(); int drag = -1, sel = -1, hot = -1; Point mouse; bool over;
         static readonly Typeface face = new Typeface("Segoe UI");
 
         public CurveView() { Focusable = true; FocusVisualStyle = null; ClipToBounds = true; System.Windows.Automation.AutomationProperties.SetName(this, "Fan curve. Tab picks a point, arrow keys move it, Insert adds one, Delete removes it."); }
@@ -39,6 +39,9 @@ namespace TuneDeck
         int T(double x) { return (int)Math.Round(MinT + (x - Left) / (ActualWidth - Left - Right) * (MaxT - MinT)); }
         int P(double y) { return (int)Math.Round(100 - (y - Top) / (ActualHeight - Top - Bottom) * 100); }
         FormattedText Text(string s, Brush b, double size) { return new FormattedText(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, face, size, b, VisualTreeHelper.GetDpi(this).PixelsPerDip); }
+        // The numbers on the left are buttons: they set the whole curve to that speed
+        public int PercentAt(Point m) { if (Off || m.X < 0 || m.X > Left - 3) return -1; for (int p = 0; p <= 100; p += 25) if (Math.Abs(m.Y - Y(p)) <= 12) return p; return -1; }
+        public void SetAll(int percent) { lock (Sync) for (int i = 0; i < 2; i++) if (Both || i == Editing) Curves[i].Flat(percent); sel = -1; Changed(); InvalidateVisual(); }
         int Near(Point m) { int best = -1; double d = 16 * 16; for (int i = 0; i < Curves[Editing].Points.Count; i++) { var p = Curves[Editing].Points[i]; double dx = X(p[0]) - m.X, dy = Y(p[1]) - m.Y; if (dx * dx + dy * dy < d) { d = dx * dx + dy * dy; best = i; } } return best; }
 
         protected override void OnRender(DrawingContext g)
@@ -46,13 +49,8 @@ namespace TuneDeck
             double w = ActualWidth, h = ActualHeight; if (w < 120 || h < 90 || Curves == null) return;
             g.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
             var grid = new Pen(Paint.Grid, 1);
-            for (int p = 0; p <= 100; p += 25) { g.DrawLine(grid, new Point(Left, Y(p)), new Point(w - Right, Y(p))); var t = Text(p + "%", Paint.Soft, 11); g.DrawText(t, new Point(Left - 8 - t.Width, Y(p) - t.Height / 2)); }
+            for (int p = 0; p <= 100; p += 25) { g.DrawLine(grid, new Point(Left, Y(p)), new Point(w - Right, Y(p))); var t = Text(p + "%", p == hot ? Paint.Ink : Paint.Soft, 11); if (p == hot) g.DrawRoundedRectangle(Paint.Tip, null, new Rect(Left - 14 - t.Width, Y(p) - t.Height / 2 - 3, t.Width + 12, t.Height + 6), 4, 4); g.DrawText(t, new Point(Left - 8 - t.Width, Y(p) - t.Height / 2)); }
             for (int c = MinT; c <= MaxT; c += 10) { var t = Text(c + "\u00B0", Paint.Soft, 11); g.DrawText(t, new Point(X(c) - t.Width / 2, h - Bottom + 7)); }
-
-            // the slowest the fans may go
-            var zone = new StreamGeometry(); using (var z = zone.Open()) { z.BeginFigure(new Point(X(Limits.Floor.Points[0][0]), Y(0)), true, true); foreach (var p in Limits.Floor.Points) z.LineTo(new Point(X(p[0]), Y(p[1])), true, false); z.LineTo(new Point(X(100), Y(100)), true, false); z.LineTo(new Point(X(100), Y(0)), true, false); }
-            g.DrawGeometry(Paint.Zone, null, zone);
-            var zt = Text("Always cooled at least this much", Paint.Soft, 11); if (w > 420) g.DrawText(zt, new Point(w - Right - zt.Width - 8, Y(0) - zt.Height - 5));
 
             if (Off) g.PushOpacity(0.3);
             for (int n = 0; n < 2; n++)
@@ -67,17 +65,23 @@ namespace TuneDeck
             // where each chip is right now
             for (int i = 0; i < 2; i++) if (Temps[i] >= MinT)
             {
-                double x = X(Math.Min(MaxT, Temps[i])), y = Y(Levels[i] >= 0 ? Levels[i] : Curves[i].Safe(Temps[i]));
+                double x = X(Math.Min(MaxT, Temps[i])), y = Y(Levels[i] >= 0 ? Levels[i] : Curves[i].At(Temps[i]));
                 g.DrawLine(new Pen(Paint.Fan[i], 1) { DashStyle = new DashStyle(new double[] { 3, 4 }, 0) }, new Point(x, Y(0)), new Point(x, y));
                 g.DrawEllipse(Paint.Card, new Pen(Paint.Fan[i], 2), new Point(x, y), 5, 5);
             }
             if (Off) { g.Pop(); return; }
 
+            if (hot >= 0 && drag < 0)            // what a click on this number would do
+            {
+                g.DrawLine(new Pen(Paint.Ink, 1) { DashStyle = new DashStyle(new double[] { 4, 4 }, 0) }, new Point(Left, Y(hot)), new Point(w - Right, Y(hot)));
+                var say = Text("Set " + (Both ? "both fans" : "the " + Paint.FanName[Editing]) + " to " + hot + "%", Paint.Ink, 12); double sy = hot >= 75 ? Y(hot) + 8 : Y(hot) - 32;
+                g.DrawRoundedRectangle(Paint.Tip, null, new Rect(Left + 10, sy, say.Width + 20, 24), 6, 6); g.DrawText(say, new Point(Left + 20, sy + 12 - say.Height / 2)); return;
+            }
             // read-out under the mouse, or for the point being moved
             int show = drag >= 0 ? drag : over ? -2 : IsKeyboardFocused ? sel : -1; if (show == -1) return;
             int at = show >= 0 && show < Curves[Editing].Points.Count ? Curves[Editing].Points[show][0] : Math.Max(MinT, Math.Min(MaxT, T(mouse.X)));
             if (show < 0) g.DrawLine(new Pen(Paint.Soft, 1), new Point(X(at), Top), new Point(X(at), Y(0)));
-            var rows = new[] { Text(at + "\u00B0C", Paint.Ink, 12), Text(Paint.FanName[0] + "  " + Math.Round(Curves[0].Safe(at)) + "%", Paint.Ink, 12), Text(Paint.FanName[1] + "  " + Math.Round(Curves[1].Safe(at)) + "%", Paint.Ink, 12) };
+            var rows = new[] { Text(at + "\u00B0C", Paint.Ink, 12), Text(Paint.FanName[0] + "  " + Math.Round(Curves[0].At(at)) + "%", Paint.Ink, 12), Text(Paint.FanName[1] + "  " + Math.Round(Curves[1].At(at)) + "%", Paint.Ink, 12) };
             double tw = rows.Max(r => r.Width) + 34, tx = X(at) + 14; if (tx + tw > w - 4) tx = X(at) - 14 - tw;
             g.DrawRoundedRectangle(Paint.Tip, null, new Rect(tx, Top + 2, tw, 62), 6, 6);
             g.DrawText(rows[0], new Point(tx + 10, Top + 7));
@@ -86,7 +90,8 @@ namespace TuneDeck
 
         protected override void OnMouseDown(MouseButtonEventArgs e)
         {
-            if (Off || Curves == null) return; var m = e.GetPosition(this); var c = Curves[Editing]; int i = Near(m); Focus(); e.Handled = true;
+            if (Off || Curves == null) return; var m = e.GetPosition(this); var c = Curves[Editing]; int i = Near(m), pct = PercentAt(m); Focus(); e.Handled = true;
+            if (pct >= 0) { if (e.ChangedButton == MouseButton.Left) SetAll(pct); return; }
             if (e.ChangedButton == MouseButton.Right) { bool gone; lock (Sync) gone = i >= 0 && c.Remove(i); if (gone) { sel = -1; Changed(); } }
             else if (e.ChangedButton == MouseButton.Left)
             {
@@ -98,11 +103,11 @@ namespace TuneDeck
         protected override void OnMouseMove(MouseEventArgs e)
         {
             mouse = e.GetPosition(this); over = true; if (Curves == null) return;
-            if (drag >= 0 && drag < Curves[Editing].Points.Count) { lock (Sync) Curves[Editing].Move(drag, T(mouse.X), P(mouse.Y)); Changed(); } else Cursor = !Off && Near(mouse) >= 0 ? Cursors.Hand : Cursors.Arrow;
+            if (drag >= 0 && drag < Curves[Editing].Points.Count) { lock (Sync) Curves[Editing].Move(drag, T(mouse.X), P(mouse.Y)); Changed(); } else { hot = PercentAt(mouse); Cursor = hot >= 0 || !Off && Near(mouse) >= 0 ? Cursors.Hand : Cursors.Arrow; }
             InvalidateVisual();
         }
         protected override void OnMouseUp(MouseButtonEventArgs e) { drag = -1; ReleaseMouseCapture(); InvalidateVisual(); }
-        protected override void OnMouseLeave(MouseEventArgs e) { over = false; InvalidateVisual(); }
+        protected override void OnMouseLeave(MouseEventArgs e) { over = false; hot = -1; InvalidateVisual(); }
         protected override void OnGotKeyboardFocus(KeyboardFocusChangedEventArgs e) { if (sel < 0) sel = 0; InvalidateVisual(); }
         protected override void OnLostKeyboardFocus(KeyboardFocusChangedEventArgs e) { InvalidateVisual(); }
         protected override void OnKeyDown(KeyEventArgs e)
@@ -217,7 +222,7 @@ namespace TuneDeck
             var start = Get<CheckBox>("AtStart"); start.IsChecked = !host.Demo && Program.StartsWithWindows; start.IsEnabled = !host.Demo; start.Click += delegate { Program.StartsWithWindows = start.IsChecked == true; };
 
             if (host.Hw.Fans == FanKind.None) { Get<RadioButton>("TabFans").Visibility = Visibility.Collapsed; Get<RadioButton>("TabHeat").IsChecked = true; }      // no fan control here: hold the temperature instead
-            Get<TextBlock>("CurveHint").Text = "Drag points. Double-click adds, right-click removes.";
+            Get<TextBlock>("CurveHint").Text = "Drag points or click a %. Double-click adds, right-click removes.";
             if (host.Hw.Fans == FanKind.Curve) Get<CheckBox>("BothFans").Visibility = Visibility.Collapsed;         // there the laptop follows the curve by itself
             if (!host.Hw.HasNvidia) Get<StackPanel>("GpuBox").Visibility = Get<StackPanel>("GpuHeatBox").Visibility = Visibility.Collapsed; Tab();
             Get<TextBlock>("CantText").Text = (host.Hw.HasNvidia ? "" : "No NVIDIA GPU found. ") + "Not in TuneDeck: power limits in watts, and CPU voltage.";
@@ -340,7 +345,7 @@ namespace TuneDeck
             Get<TextBlock>("MaxMhzText").Text = cur.MaxMhz == 0 ? "No limit" : (cur.MaxMhz / 1000.0).ToString("0.0", CultureInfo.CurrentCulture) + " GHz";
             Get<TextBlock>("CoreText").Text = cur.GpuCore == 0 ? "Normal" : Signed(cur.GpuCore) + " MHz"; Get<TextBlock>("MemText").Text = cur.GpuMemory == 0 ? "Normal" : Signed(cur.GpuMemory) + " MHz"; Get<TextBlock>("LimitText").Text = cur.GpuLimit == 0 ? "No limit" : cur.GpuLimit + " MHz";
             Get<TextBlock>("CpuHeatText").Text = cur.CpuHeat == 0 ? "No limit" : cur.CpuHeat + "\u00B0C"; Get<TextBlock>("GpuHeatText").Text = cur.GpuHeat == 0 ? "No limit" : cur.GpuHeat + "\u00B0C"; history.Limit = new[] { cur.CpuHeat, cur.GpuHeat }; history.InvalidateVisual();
-            Get<CheckBox>("BothFans").IsEnabled = cur.OwnFans; chart.Off = !cur.OwnFans; chart.InvalidateVisual();
+            Get<CheckBox>("BothFans").IsEnabled = cur.OwnFans; chart.Off = !cur.OwnFans; chart.Both = cur.BothFans && host.Hw.Fans != FanKind.Curve; chart.InvalidateVisual();
             loading = true; string r; Get<CheckBox>("OnAc").IsChecked = store.Rules.TryGetValue("ac", out r) && r == cur.Name; Get<CheckBox>("OnBattery").IsChecked = store.Rules.TryGetValue("battery", out r) && r == cur.Name; loading = false;
             Games(); Side();
         }

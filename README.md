@@ -16,7 +16,7 @@ A profile holds everything together:
 - GPU clock, memory and speed limit, up or down
 - a temperature limit for the CPU and GPU
 
-Pick a profile to turn it on. Changes apply by themselves. **Off** puts your CPU and GPU settings back, sets the ASUS mode to Balanced, and lets the laptop run its own fans.
+Pick a profile to turn it on. Changes apply by themselves. For one steady fan speed, click a percentage next to the fan curve. **Off** puts your CPU and GPU settings back, sets the ASUS mode to Balanced, and lets the laptop run its own fans.
 
 Profiles can also turn on when you plug in, go on battery, or start a program. The one you picked last comes back the next time TuneDeck starts.
 
@@ -32,9 +32,8 @@ Armoury Crate, G-Helper, ThrottleStop, MSI Afterburner and a few others change t
 
 ## Safety
 
-- The fans never go below a minimum that rises with temperature (25% at 75°C, 80% at 90°C, 100% at 95°C), whatever the curve says.
+- TuneDeck does what you set and nothing else, however hot it gets. The CPU and GPU slow themselves down when they get too hot, so a low fan curve costs speed under heavy load.
 - A new GPU overclock is undone after 15 seconds unless you press Keep. Lower clocks and speed limits don't need that.
-- A GPU that stays at 90°C or more loses its overclock.
 - If the temperature sensors stop answering, or a fan stops accepting speeds, the laptop gets its fans back.
 - While the laptop sleeps, it controls its own fans.
 - A small helper process watches TuneDeck. If TuneDeck crashes, freezes or is ended in Task Manager, the helper restores the original settings.

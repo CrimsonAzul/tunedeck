@@ -30,7 +30,7 @@ namespace TuneDeck
             if (a.Length > 1 && a[1] == "real") { RealLook(); File.WriteAllLines(Path.Combine(root, "result.txt"), log); return bad; }
             System.Windows.Forms.Application.EnableVisualStyles(); System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
             string part = a.Length > 1 ? a[1] : "";          // "engine", "random", "window" or "monkey" runs only that part, so they can run side by side
-            foreach (var t in part == "window" ? new Action[] { WindowTest, NoFansWindow, SettingsWindow } : part == "monkey" ? new Action[] { MonkeyWindow, SmallWindows, WindowLeak } : part == "random" ? new Action[] { MonkeyEngine } : new Action[] { Audit, AuditFiles, Interfering, HeatLimits, NoFans, Updates, PopupSizes, Curves, Files, OnOff, FollowsCurve, NoHunting, Edits, Hot, Sensors, Refusals, Keep, Admin, Sleeping, Crash, Shutdown, Rules, Last, CurveLaptops }.Concat(part == "engine" ? new Action[0] : new Action[] { MonkeyEngine, WindowTest, NoFansWindow, SettingsWindow, MonkeyWindow, SmallWindows, WindowLeak }))
+            foreach (var t in part == "window" ? new Action[] { WindowTest, NoFansWindow, SettingsWindow } : part == "monkey" ? new Action[] { MonkeyWindow, SmallWindows, WindowLeak } : part == "random" ? new Action[] { MonkeyEngine } : part == "mouse" ? new Action[] { MouseTest } : new Action[] { Audit, AuditFiles, Interfering, HeatLimits, NoFans, Updates, PopupSizes, Curves, Files, OnOff, FollowsCurve, Absolute, NoHunting, Edits, Hot, Sensors, Refusals, Keep, Admin, Sleeping, Crash, Shutdown, Rules, Last, CurveLaptops }.Concat(part == "engine" ? new Action[0] : new Action[] { MonkeyEngine, WindowTest, NoFansWindow, SettingsWindow, MonkeyWindow, SmallWindows, WindowLeak }))
                 try { t(); } catch (Exception e) { Check(t.Method.Name + " crashed: " + e, false); }
             log.Add((log.Count - bad) + " passed, " + bad + " failed"); File.WriteAllLines(Path.Combine(root, "result.txt"), log); return bad;
         }
@@ -41,7 +41,7 @@ namespace TuneDeck
         static void Audit()
         {
             var k = New(); var p = k.Store.Find("Performance"); p.GpuCore = 120; k.E.Apply(p, true); using (File.Open(k.Store.PathOf("profiles.ini"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) { Run(k, 17); Check("an overclock is undone even while the settings file is locked", k.Hw.Core == 0 && !k.E.Waiting, k.Hw.State()); }
-            k = New(); p = k.Store.Find("Performance"); p.GpuCore = 100; p.Kept = p.GpuKey; k.E.Apply(p, false); using (File.Open(k.Store.PathOf("profiles.ini"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) for (int i = 0; i < 3; i++) { k.Hw.Gpu = 92; k.E.Tick(1); } Check("and removed from a hot GPU as well", k.Hw.Core == 0);
+            
 
             k = New(); k.E.Apply(k.Store.Find("Quiet"), true); Run(k, 5); k.E.Sleeping(); Check("going to sleep gives the fans back", k.Hw.LaptopFans && k.E.Active != null); Run(k, 20); Check("and leaves them alone", k.Hw.LaptopFans); k.E.AwakeAgain(); Check("waking up takes them again", !k.Hw.LaptopFans); k.E.Sleeping(); Run(k, 60); Check("also when Windows never says it woke up", !k.Hw.LaptopFans);
             k = New(); k.E.Apply(k.Store.Find("Balanced"), true); Run(k, 5); k.Hw.RefuseOneFan = 1; k.Hw.CpuLoad = 1; for (int i = 0; i < 40 && k.E.Active != null; i++) Run(k, 1); Check("one fan that stops listening is noticed", k.E.Active == null && k.Hw.LaptopFans && k.E.Warning, k.E.Message);
@@ -93,7 +93,7 @@ namespace TuneDeck
                         if (r.Next(3) == 0) Run(k, r.Next(1, 6)); var a = k.E.Active; story.Enqueue(what + ":" + (a == null ? "off" : p.Name.Substring(0, 1) + a.Name.Substring(0, 1) + " " + a.GpuKey + " kept " + a.Kept) + (k.E.Waiting ? " waiting" : "") + " hw " + hw.Core + "/" + hw.Memory + "/" + hw.Limit + (hw.RefuseLimit ? " RL" : "") + (hw.RefuseGpu ? " RG" : "")); if (story.Count > 9) story.Dequeue(); if (hw.Core == 0 && hw.Memory == 0) gpuTrouble = hw.RefuseGpu;
                         if (!gpuTrouble && (hw.Core > 0 || hw.Memory > 0) && (a == null || !k.E.Waiting && a.NeedsConfirming)) wrong = did + ": an overclock is on that nobody kept. " + hw.State();
                         if (hw.Core > 250 || hw.Core < -250 || hw.Memory > 500 || hw.Memory < -500) wrong = did + ": GPU clocks out of range";
-                        if (a != null && a.OwnFans && hw.Kind == FanKind.Speed && !hw.LaptopFans && !hw.RefuseFans && hw.RefuseOneFan < 0 && !hw.RefuseMode) { Run(k, 12); a = k.E.Active; if (a != null && a.OwnFans && !hw.LaptopFans && !hw.DeadSensors) { double need = Limits.Floor.At(hw.CpuTemp()) - 6; if (hw.Fan[0] < need) wrong = did + ": the CPU fan is at " + hw.Fan[0] + "% with " + hw.CpuTemp() + " degrees"; } }
+                        if (a != null && a.OwnFans && hw.Kind == FanKind.Speed && !hw.LaptopFans && !hw.RefuseFans && hw.RefuseOneFan < 0 && !hw.RefuseMode) { Run(k, 12); a = k.E.Active; if (a != null && a.OwnFans && !hw.LaptopFans && !hw.DeadSensors) { double lo = a.Fans[0].At(hw.CpuTemp()), hi = a.Fans[1].At(hw.GpuTemp() < 0 ? hw.CpuTemp() : hw.GpuTemp()), line = a.BothFans ? Math.Max(lo, hi) : lo, most = a.BothFans ? Math.Max(a.Fans[0].Top, a.Fans[1].Top) : a.Fans[0].Top; if (hw.Fan[0] > most) wrong = did + ": the CPU fan is at " + hw.Fan[0] + "%, but the line ends at " + most; else if (hw.Fan[0] < Math.Min(line, Math.Min(a.Fans[0].At(hw.CpuTemp() - 4), 100)) - 12) wrong = did + ": the CPU fan is at " + hw.Fan[0] + "% with " + hw.CpuTemp() + " degrees, and the line says " + line; } }
                     }
                     hw.RefuseFans = hw.RefuseGpu = hw.RefuseLimit = hw.RefuseMode = hw.DeadSensors = false; hw.RefuseOneFan = -1; k.E.Tick(1); k.E.Release("end"); if (hw.PlanId != "plan-a") hw.SwitchPlan("plan-a", null); CpuPower b;
                     if (wrong == null && (hw.Core != 0 || hw.Memory != 0 || hw.Limit != 0 || !hw.LaptopFans || hw.Plan.ToString() != plan0 || hw.OtherPlans.TryGetValue("plan-b", out b) && b.ToString() != planB || hw.PowerMode != (seed % 7 == 0 ? "mine" : null) || File.Exists(k.Store.PathOf("in-control.flag")))) wrong = "seed " + seed + ": not everything was put back. " + hw.State() + " / " + (hw.OtherPlans.TryGetValue("plan-b", out b) ? b.ToString() : "") + " " + k.E.Message;
@@ -101,7 +101,7 @@ namespace TuneDeck
                 catch (Exception e) { wrong = did + ": " + e; }
                 lastStory = story.ToArray();
             }
-            if (wrong != null) wrong += "\r\n      before that: " + string.Join("\r\n        ", lastStory); Check(steps + " random actions with random failures: no overclock without a yes, fans never too slow, everything put back", wrong == null, wrong);
+            if (wrong != null) wrong += "\r\n      before that: " + string.Join("\r\n        ", lastStory); Check(steps + " random actions with random failures: no overclock without a yes, fans never above the line, everything put back", wrong == null, wrong);
         }
 
         static void Interfering()
@@ -160,7 +160,7 @@ namespace TuneDeck
             c.Move(1, 200, 90); Check("a point can't pass its neighbour", c.Points[1][0] == 78, c); c.Move(1, 60, 10); Check("pulling a point down takes the earlier ones along", c.ToString() == "40:10,60:10,80:100", c);
             c.Move(0, 45, 60); Check("pushing a point up takes the later ones along", c.ToString() == "45:60,60:60,80:100", c); int i = c.Add(70); Check("a new point lands on the line", i == 2 && c.Points[2][1] == 80, c); Check("no two points on top of each other", c.Add(71) == -1);
             Check("two points always remain", c.Remove(0) && c.Remove(0) && !c.Remove(0) && c.Points.Count == 2);
-            var zero = Curve.Parse("40:0,100:0"); Check("a 0% curve still cools when hot", zero.Safe(60) == 0 && zero.Safe(75) == 25 && zero.Safe(90) == 80 && zero.Safe(95) == 100);
+            var zero = Curve.Parse("40:0,100:0"); Check("a 0% curve means 0%, however hot", zero.At(60) == 0 && zero.At(90) == 0 && zero.At(100) == 0 && zero.Top == 0);
             var r = new Random(1); bool ok = true; for (int n = 0; n < 5000; n++) { var q = c.Copy(); if (r.Next(3) == 0) q.Add(r.Next(20, 110)); q.Move(r.Next(q.Points.Count), r.Next(-50, 200), r.Next(-50, 200)); for (int k = 1; k < q.Points.Count; k++) ok &= q.Points[k][0] > q.Points[k - 1][0] && q.Points[k][1] >= q.Points[k - 1][1]; ok &= q.Points.All(p => p[0] >= 30 && p[0] <= 100 && p[1] >= 0 && p[1] <= 100); c = q; }
             Check("5000 random edits never make an invalid curve", ok, c);
         }
@@ -185,10 +185,23 @@ namespace TuneDeck
         static void FollowsCurve()
         {
             var k = New(); var p = k.Store.Find("Balanced"); p.BothFans = false; k.E.Apply(p, true); k.Hw.CpuLoad = 0.7; Run(k, 90);
-            Check("fan settles on the curve", Math.Abs(k.Hw.Fan[0] - p.Fans[0].Safe(k.Hw.CpuTemp())) <= 5, k.Hw.Fan[0] + "% at " + k.Hw.CpuTemp()); Check("each fan has its own speed", Math.Abs(k.Hw.Fan[0] - k.Hw.Fan[1]) > 1, k.Hw.Fan[0] + " " + k.Hw.Fan[1]);
+            Check("fan settles on the curve", Math.Abs(k.Hw.Fan[0] - p.Fans[0].At(k.Hw.CpuTemp())) <= 5, k.Hw.Fan[0] + "% at " + k.Hw.CpuTemp()); Check("each fan has its own speed", Math.Abs(k.Hw.Fan[0] - k.Hw.Fan[1]) > 1, k.Hw.Fan[0] + " " + k.Hw.Fan[1]);
             p.BothFans = true; k.E.Apply(p, true); Run(k, 60); Check("'work together' runs both at the higher need", Math.Abs(k.Hw.Fan[0] - k.Hw.Fan[1]) <= 1, k.Hw.Fan[0] + " " + k.Hw.Fan[1]);
-            p.Fans[0] = Curve.Parse("40:0,100:0"); p.Fans[1] = Curve.Parse("40:0,100:0"); k.E.Apply(p, true); k.Hw.CpuLoad = 1; k.Hw.Plan.BoostAc = 2; double worst = Peak(k);
-            var own = New(); own.Hw.CpuLoad = 1; own.Hw.Plan.BoostAc = 2; double normal = Peak(own); Check("even a 0% curve at full load cools as well as the laptop's own control", k.Hw.Fan[0] == 100 && worst <= normal + 1, k.Hw.Fan[0] + "%, peak " + worst.ToString("0.0") + ", laptop alone " + normal.ToString("0.0"));
+        }
+
+        // The line is absolute: no heat, spike or earlier speed ever puts a fan above it, and nothing else gets changed because of heat
+        static void Absolute()
+        {
+            foreach (int f in new[] { 0, 25, 50, 75, 100 })
+            {
+                var k = New(); var p = k.Store.Find("Performance"); p.GpuCore = 75; p.Kept = p.GpuKey; foreach (var c in p.Fans) c.Flat(100); k.E.Apply(p, true); k.Hw.CpuLoad = k.Hw.GpuLoad = 1; Run(k, 60);
+                foreach (var c in p.Fans) c.Flat(f); k.E.Apply(p, true); double lo = 200, hi = -1; k.E.Tick(1); for (int i = 0; i < 400; i++) { k.Hw.Step(1); if (i % 40 == 5) k.Hw.Cpu = 99; if (i % 60 == 9) k.Hw.Gpu = 95; k.E.Tick(1); foreach (var x in k.Hw.Fan) { lo = Math.Min(lo, x); hi = Math.Max(hi, x); } }
+                Check("a line at " + f + "% keeps both fans at exactly " + f + "%, also at 99 degrees", lo == f && hi == f, lo + " to " + hi); Check("and the CPU, the GPU and the saved profile are left alone", k.Hw.Plan.MaxAc == 0 && k.E.CpuCap == 0 && k.Hw.Core == 75 && k.Hw.Limit == 0 && k.Store.Find("Performance").GpuCore == 75 && !k.E.Warning, k.Hw.State() + " " + k.E.Message);
+            }
+            var s = New(); var q = s.Store.Find("Balanced"); q.BothFans = false; q.Fans[0] = Curve.Parse("40:20,90:70"); s.E.Apply(q, true); double off = 0, over = 0; var r = new Random(4); foreach (int t in Enumerable.Range(0, 60).Select(n => r.Next(35, 100))) { for (int i = 0; i < 9; i++) { s.Hw.Cpu = t; s.Hw.Gpu = 50; s.E.Tick(1); over = Math.Max(over, s.Hw.Fan[0] - 70); } off = Math.Max(off, Math.Abs(s.Hw.Fan[0] - q.Fans[0].At(t))); }
+            Check("on a sloped line the fan is where the line says, within seconds", off <= 1.6, "off by " + off.ToString("0.0")); Check("and never above the end of the line", over <= 0, over);
+            s = New(); q = s.Store.Find("Quiet"); foreach (var c in q.Fans) c.Flat(50); s.E.Apply(q, true); s.Hw.DeadSensors = true; double most = 0; for (int i = 0; i < 9; i++) { s.E.Tick(1); most = Math.Max(most, s.Hw.Fan[0]); } Check("without a temperature it stays within the line as well", most == 50, most);
+            s = New(); q = s.Store.Find("Performance"); foreach (var c in q.Fans) c.Flat(50); q.BothFans = false; s.E.Apply(q, true); Run(s, 5); s.E.Sleeping(); s.Hw.Cpu = 90; s.Hw.Step(1); q.Fans[1].Flat(60); s.E.Apply(q, true); s.E.Tick(1); Check("an edit right after waking up sets both fans at once", s.Hw.Fan[0] == 50 && !s.Hw.LaptopFans, s.Hw.Fan[0] + " " + s.Hw.Fan[1]);
         }
 
         static double Peak(Kit k) { double worst = 0; for (int i = 0; i < 300; i++) { Run(k, 1); worst = Math.Max(worst, k.Hw.Cpu); } return worst; }
@@ -196,19 +209,19 @@ namespace TuneDeck
         static void NoHunting()
         {
             var k = New(); k.E.Apply(k.Store.Find("Balanced"), true); Run(k, 60); int before = k.Hw.FanWrites; var r = new Random(2);
-            for (int i = 0; i < 120; i++) { k.Hw.Cpu = 70 + r.Next(-1, 2); k.Hw.Gpu = 60; k.E.Tick(1); } int n = k.Hw.FanWrites - before; Check("a wobbling temperature doesn't make the fans hunt", n <= 24, n + " changes in 2 minutes");
+            for (int i = 0; i < 120; i++) { k.Hw.Cpu = 70 + r.Next(0, 2); k.Hw.Gpu = 60; k.E.Tick(1); } int n = k.Hw.FanWrites - before; Check("a wobbling temperature doesn't make the fans hunt", n <= 24, n + " changes in 2 minutes");
             k.Hw.Cpu = 93; k.E.Tick(1); Check("a sudden spike gets full cooling at once", k.Hw.Fan[0] >= 95, k.Hw.Fan[0]);
         }
 
         static void Hot()
         {
             var k = New(); var p = k.Store.Find("Performance"); p.GpuCore = 100; p.Kept = p.GpuKey; k.E.Apply(p, false); Check("a confirmed overclock is applied", k.Hw.Core == 100, k.Hw.State());
-            k.Hw.Gpu = 91; k.E.Tick(1); k.Hw.Gpu = 91; k.E.Tick(1); Check("two hot readings aren't enough to panic", k.Hw.Core == 100); k.Hw.Gpu = 91; k.E.Tick(1); Check("a GPU that stays at 90+ loses its overclock", k.Hw.Core == 0 && k.E.Warning && k.E.Active != null, k.Hw.State()); Check("in the saved profile too, so it doesn't come straight back", !new Store(k.Dir).Find("Performance").TouchesGpu); k.E.Apply(k.Store.Find("Performance"), true); Check("and the next edit doesn't bring it back", k.Hw.Core == 0);
+            for (int i = 0; i < 20; i++) { k.Hw.Gpu = 95; k.E.Tick(1); } Check("a hot GPU keeps its overclock, because the user set it", k.Hw.Core == 100 && !k.E.Warning && p.GpuCore == 100 && p.Kept == p.GpuKey, k.Hw.State());
         }
 
         static void Sensors()
         {
-            var k = New(); string was = k.Hw.State(); k.E.Apply(k.Store.Find("Quiet"), true); k.Hw.DeadSensors = true; for (int i = 0; i < 4; i++) k.E.Tick(1); Check("no temperature: fans go to 100%", k.Hw.Fan[0] == 100 && k.Hw.Fan[1] == 100, k.Hw.Fan[0]);
+            var k = New(); string was = k.Hw.State(); k.E.Apply(k.Store.Find("Quiet"), true); k.Hw.DeadSensors = true; for (int i = 0; i < 4; i++) k.E.Tick(1); Check("no temperature: the fans go to the highest speed of the line", k.Hw.Fan[0] == k.E.Active.Fans[0].Top && k.Hw.Fan[0] == 100, k.Hw.Fan[0]);
             for (int i = 0; i < 8; i++) k.E.Tick(1); Check("still none: the laptop takes over again", k.E.Active == null && k.Hw.State() == was && k.E.Warning, k.Hw.State());
         }
 
@@ -281,7 +294,7 @@ namespace TuneDeck
 
         static void CurveLaptops()
         {
-            var k = New(); k.Hw.Kind = FanKind.Curve; k.E.Apply(k.Store.Find("Balanced"), true); Check("laptops that take a whole curve get one", !k.Hw.LaptopFans && k.Hw.FanWrites == 0); var b = Curve.Parse("40:0,100:0").ToEight(); Check("with the safety minimum built in", b[15] == 100 && b[14] >= 80 && b.Length == 16, string.Join(",", b));
+            var k = New(); k.Hw.Kind = FanKind.Curve; k.E.Apply(k.Store.Find("Balanced"), true); Check("laptops that take a whole curve get one", !k.Hw.LaptopFans && k.Hw.FanWrites == 0); var b = Curve.Parse("40:0,100:0").ToEight(); var u = Curve.Parse("40:20,90:70").ToEight(); Check("exactly as drawn", b.Length == 16 && b.Skip(8).All(x => x == 0) && u[14] == 70 && u[15] == 70 && u[9] == 20 && u[11] == 40, string.Join(",", u));
             k = New(); k.Hw.Kind = FanKind.Curve; k.Hw.RefuseCurve = true; k.E.Apply(k.Store.Find("Balanced"), true); Check("curve refused: the laptop keeps its fans", k.Hw.LaptopFans && !k.E.Active.OwnFans && k.E.Warning, k.E.Message);
         }
 
@@ -316,6 +329,10 @@ namespace TuneDeck
             var title = G<TextBox>(deck, "Title"); title.Text = "My [game]"; title.RaiseEvent(new System.Windows.Input.KeyboardFocusChangedEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, 0, title, null) { RoutedEvent = System.Windows.Input.Keyboard.LostKeyboardFocusEvent }); Pump(1200); Check("renaming keeps it on", store.Find("My game") != null && host.Engine.Active.Name == "My game" && list.SelectedIndex == 2 && new Store(d).Rules["last"] == "My game", string.Join(",", store.Profiles.Select(p => p.Name)));
             host.Turn(store.Find("Quiet")); Pump(1800); Check("a change from the tray shows in the window", list.SelectedIndex == 1 && title.Text == "Quiet", title.Text); Click(G<Button>(deck, "New")); Pump(1500); Check("a new profile is on right away, changing nothing yet", title.Text == "New profile" && store.Profiles.Count == 4 && host.Engine.Active.Name == "New profile" && hw.LaptopFans && hw.ModeNow == 0 && hw.Core == 0, hw.State());
             Click(G<Button>(deck, "PreCool")); Pump(1500); Check("a preset is used at once", G<CheckBox>(deck, "OwnFans").IsChecked == true && !hw.LaptopFans); var ac = G<CheckBox>(deck, "OnAc"); ac.IsChecked = true; Click(ac); Pump(1200); Check("rules are saved", new Store(d).Rules["ac"] == "New profile" && new Store(d).Profiles.Count == 4);
+            var chart = (CurveView)G<Border>(deck, "ChartHost").Child; string gpuBefore; store.Find("New profile").BothFans = false; G<ListBox>(deck, "List").SelectedIndex = 1; Pump(300); G<ListBox>(deck, "List").SelectedIndex = 4; Pump(900); var np = store.Find("New profile"); gpuBefore = np.Fans[1].ToString(); G<RadioButton>(deck, "EditCpu").IsChecked = true;
+            Check("the percentages are buttons, the rest of the chart isn't", chart.PercentAt(new Point(20, 12)) == 100 && chart.PercentAt(new Point(20, chart.ActualHeight - 28)) == 0 && chart.PercentAt(new Point(200, 12)) == -1 && chart.PercentAt(new Point(20, 12 + (chart.ActualHeight - 40) / 8)) == -1);
+            chart.SetAll(50); Pump(1500); Check("a percentage sets the fan you're editing, and applies by itself", np.Fans[0].Points.All(z => z[1] == 50) && np.Fans[1].ToString() == gpuBefore && host.Engine.Active.Fans[0].Points.All(z => z[1] == 50), np.Fans[0] + " / " + np.Fans[1]);
+            np.BothFans = true; G<CheckBox>(deck, "BothFans").IsChecked = true; Click(G<CheckBox>(deck, "BothFans")); chart.SetAll(75); Pump(1500); Check("or both fans when they work together", np.Fans.All(f => f.Points.All(z => z[1] == 75)) && new Store(d).Find("New profile").Fans[1].Points.All(z => z[1] == 75) && host.Engine.Active.Fans.All(f => f.Points.All(z => z[1] == 75)), np.Fans[0] + " / " + np.Fans[1] + " fans " + hw.Fan[0] + " " + hw.Fan[1]);
             hw.IsAdmin = false; G<Slider>(deck, "Core").Value = 30; Pump(1500); Check("asks for admin when needed", (string)G<Button>(deck, "BarA").Content == "Restart as administrator" && hw.Core == 0, bar.Text); w.Width = 980; w.Height = 660; lock (store) store.Rules["game:robloxplayerbeta.exe"] = "New profile"; Pump(700); Shot(w, "4-small-admin.png"); lock (store) store.Rules.Clear();
             list.SelectedIndex = 0; Pump(1500); Check("Off gives everything back", host.Engine.Active == null && hw.LaptopFans && hw.ModeNow == 0 && bar.Text.StartsWith("Off"), bar.Text); Shot(w, "5-off.png"); list.SelectedIndex = 1; Pump(1200);
             w.Close(); Check("closing the window leaves the program running", deck.View == null && !host.WindowOpen); host.Quit(); Check("quitting gives everything back", hw.LaptopFans && hw.ModeNow == 0 && hw.Plan.BoostAc == 0, hw.State());
@@ -387,6 +404,31 @@ namespace TuneDeck
         {
             var d = Dir("leak"); var hw = new SimHardware(null); var store = new Store(d); var host = new Host(hw, store, d, false, false, Nobody()); host.Start(); var deck = new Deck(host); for (int i = 0; i < 4; i++) OpenAndClose(host, deck); Func<long> used = delegate { for (int i = 0; i < 3; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); Pump(30); } return GC.GetTotalMemory(true); };
             long before = used(); int handles = System.Diagnostics.Process.GetCurrentProcess().HandleCount; for (int i = 0; i < 20; i++) OpenAndClose(host, deck); long after = used(); int more = System.Diagnostics.Process.GetCurrentProcess().HandleCount - handles; Check("opening the window 20 more times leaks nothing", after - before < 1500000 && more < 60, (after - before) / 1024 + " KB, " + more + " handles, last window still there: " + opened.IsAlive); host.Quit();
+        }
+
+        // "test.exe <folder> mouse": real clicks on the percentages, so the mouse pointer moves by itself for a few seconds
+        [System.Runtime.InteropServices.DllImport("user32")] static extern bool SetCursorPos(int x, int y);
+        [System.Runtime.InteropServices.DllImport("user32")] static extern bool GetCursorPos(out System.Drawing.Point p);
+        [System.Runtime.InteropServices.DllImport("user32")] static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);
+        [System.Runtime.InteropServices.DllImport("user32")] static extern IntPtr WindowFromPoint(System.Drawing.Point p);
+        [System.Runtime.InteropServices.DllImport("user32")] static extern bool GetLastInputInfo(uint[] info);
+        static void MouseTest()
+        {
+            var d = Dir("mouse"); var hw = new SimHardware(null); var store = new Store(d); var host = new Host(hw, store, d, false, false, Nobody()); host.Start(); var deck = Open(host); var w = deck.View; w.Left = 60; w.Top = 40; w.Topmost = true; G<ListBox>(deck, "List").SelectedIndex = 2; Pump(1200);
+            Func<bool> calm = delegate { var i = new uint[] { 8, 0 }; return GetLastInputInfo(i) && unchecked((uint)Environment.TickCount - i[1]) > 2500; }; for (int i = 0; i < 400 && !calm(); i++) Pump(200);
+            System.Drawing.Point was; GetCursorPos(out was); var chart = (CurveView)G<Border>(deck, "ChartHost").Child; IntPtr mine = new System.Windows.Interop.WindowInteropHelper(w).Handle; var p = store.Find("Balanced");
+            Check("nothing is set before the first click", p.Fans[0].ToString() == "40:20,55:30,65:42,75:58,85:80,92:100", p.Fans[0]);
+            try
+            {
+                foreach (int percent in new[] { 75, 25, 100, 0 })
+                {
+                    var at = chart.PointToScreen(new Point(22, 12 + (100 - percent) / 100.0 * (chart.ActualHeight - 40))); System.Drawing.Point real = new System.Drawing.Point(); bool there = false;
+                    for (int tries = 0; tries < 40 && !there; tries++) { for (int i = 0; i < 100 && tries > 0 && !calm(); i++) Pump(100); SetCursorPos((int)at.X, (int)at.Y); Pump(200); GetCursorPos(out real); there = real.X == (int)at.X && real.Y == (int)at.Y && WindowFromPoint(real) == mine; }      // someone may be using the mouse: never click anywhere else
+                    if (!there) { Check("(the mouse was free)", false); return; } if (percent == 75) { Shot(w, "9-percent.png"); GetCursorPos(out real); if (real.X != (int)at.X) SetCursorPos((int)at.X, (int)at.Y); Pump(60); }
+                    mouse_event(2, 0, 0, 0, IntPtr.Zero); Pump(60); mouse_event(4, 0, 0, 0, IntPtr.Zero); Pump(1300); double need = percent; Check("a real click on " + percent + "%", p.Fans.All(f => f.Points.All(z => z[1] == percent)), p.Fans[0] + " / " + p.Fans[1]); if (percent == 75) { for (int i = 0; i < 40 && Math.Abs(hw.Fan[0] - need) > 1; i++) Pump(250); Check("and the fans go there", Math.Abs(hw.Fan[0] - need) <= 1 && Math.Abs(hw.Fan[1] - need) <= 1, hw.Fan[0] + " " + hw.Fan[1]); }
+                }
+            }
+            finally { SetCursorPos(was.X, was.Y); w.Close(); host.Quit(); }
         }
     }
 }

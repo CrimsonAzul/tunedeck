@@ -21,9 +21,6 @@ namespace TuneDeck
     static class Limits
     {
         public const int GpuCore = 250, GpuMemory = 500, GpuLimitMin = 600, KeepSeconds = 15, HeatMin = 55, CpuHeatMax = 95, GpuHeatMax = 87;
-        public const int GpuTooHot = 90;                       // GPU goes back to its original clocks
-        // The slowest the fans may go at a temperature, whatever the curve says
-        public static readonly Curve Floor = Curve.Parse("70:0,75:25,80:45,85:60,90:80,95:100");
     }
 
     // Fan speed (%) by temperature: straight lines between points, never going down as it gets hotter
@@ -53,9 +50,9 @@ namespace TuneDeck
                 if (t <= Points[i][0]) { double a = Points[i - 1][0], b = Points[i][0]; return Points[i - 1][1] + (Points[i][1] - Points[i - 1][1]) * (t - a) / (b - a); }
             return Points[Points.Count - 1][1];
         }
-        public double Safe(double t) { return Math.Max(At(t), Limits.Floor.At(t)); }
+        public int Top { get { return Points[Points.Count - 1][1]; } }       // its highest speed
         // laptops that take a whole curve want 8 temperatures, then 8 speeds
-        public byte[] ToEight() { var b = new byte[16]; for (int i = 0; i < 8; i++) { int t = 30 + i * 10; if (i == 7) t = 95; b[i] = (byte)t; b[i + 8] = (byte)Math.Round(Safe(t)); } return b; }
+        public byte[] ToEight() { var b = new byte[16]; for (int i = 0; i < 8; i++) { int t = 30 + i * 10; if (i == 7) t = 95; b[i] = (byte)t; b[i + 8] = (byte)Math.Round(At(t)); } return b; }
         public void Move(int i, int t, int f)                    // neighbours are pushed along, so the line never goes down
         {
             int lo = i == 0 ? 30 : Points[i - 1][0] + 2, hi = i == Points.Count - 1 ? 100 : Points[i + 1][0] - 2;
@@ -67,6 +64,7 @@ namespace TuneDeck
             t = Clip(t, 30, 100); if (Points.Count >= 10 || Points.Any(p => Math.Abs(p[0] - t) < 2)) return -1;
             int at = Points.Count(p => p[0] < t); Points.Insert(at, new[] { t, (int)Math.Round(At(t)) }); return at;
         }
+        public void Flat(int f) { foreach (var p in Points) p[1] = Clip(f, 0, 100); }      // the same speed at every temperature
         public bool Remove(int i) { if (Points.Count <= 2 || i < 0 || i >= Points.Count) return false; Points.RemoveAt(i); return true; }
         public Curve Copy() { return Parse(ToString()); }
         public override string ToString() { return string.Join(",", Points.Select(p => p[0] + ":" + p[1])); }
@@ -191,7 +189,7 @@ namespace TuneDeck
     sealed class Engine
     {
         readonly IHardware hw; readonly Store store; readonly object gate = new object(); readonly FanState[] fans = { new FanState(), new FanState() };
-        string usedCpu, usedGpu, oPower; int usedMode; readonly HeatLimit cpuHeat = new HeatLimit(1200, 100, 400), gpuHeat = new HeatLimit(900, 30, 150); bool ourFans, gpuOk, gpuAllowed, gpuSlept; double keepLeft; int noSensor, hotGpu; readonly int[] refused = new int[2]; double planCheck, pausedFor; bool paused, originalKnown; int oCore, oMemory; bool oGpu; CpuPower oCpu;
+        string usedCpu, usedGpu, oPower; int usedMode; readonly HeatLimit cpuHeat = new HeatLimit(1200, 100, 400), gpuHeat = new HeatLimit(900, 30, 150); bool ourFans, gpuOk, gpuAllowed, gpuSlept; double keepLeft; int noSensor; readonly int[] refused = new int[2]; double planCheck, pausedFor; bool paused, originalKnown; int oCore, oMemory; bool oGpu; CpuPower oCpu;
         public Profile Active { get; private set; }                                // null = the laptop is in charge
         public bool Waiting { get { return keepLeft > 0; } }
         public int WaitLeft { get { return (int)Math.Ceiling(keepLeft); } }
@@ -253,9 +251,9 @@ namespace TuneDeck
                     catch (Exception x) { if (!(x is IOException) && !(x is UnauthorizedAccessException)) throw; originalKnown = false; OnControl(false); Say("TuneDeck can't write in its own folder, so nothing was changed.", true); return; }
                 bool confirm = p.NeedsConfirming && hw.Admin, same = Active != null && Active.Name == p.Name && Active.GpuKey == p.GpuKey, all = Active == null;
                 double left = Waiting && same ? keepLeft : Limits.KeepSeconds;
-                Active = p.Copy(); if (!same) hotGpu = 0;
+                Active = p.Copy();
                 if (byHand && !p.Overclocks && p.Kept != "") Both(x => x.Kept = "");
-                gpuAllowed = !p.NeedsConfirming || byHand; paused = false; List<string> problems; try { problems = Use(all); } catch (Exception x) { problems = new List<string> { "something went wrong: " + x.Message }; }
+                gpuAllowed = !p.NeedsConfirming || byHand; if (paused) { paused = false; foreach (var f in fans) f.Sent = -1; } List<string> problems; try { problems = Use(all); } catch (Exception x) { problems = new List<string> { "something went wrong: " + x.Message }; }
                 keepLeft = confirm && byHand && gpuOk ? left : 0;
                 if (p.NeedsConfirming && keepLeft <= 0) gpuAllowed = false;          // it didn't work now, so it must not come on later without the question
                 if (problems.Count > 0) Say(p.Name + " is on, but " + string.Join("; ", problems), problems.Any(x => !x.Contains("administrator")));       // the window explains the administrator part itself
@@ -388,7 +386,6 @@ namespace TuneDeck
                 CpuTemp = hw.CpuTemp(); GpuTemp = hw.GpuTemp();
                 if (Active == null) return;
                 if (keepLeft > 0 && (keepLeft -= seconds) <= 0) Undo("The new GPU settings weren't kept, so they were undone.", true);
-                if (GpuTemp >= Limits.GpuTooHot && gpuAllowed && Active.Overclocks) { if (++hotGpu >= 3) { hotGpu = 0; keepLeft = 0; Both(x => x.NoOverclock()); Use(false); Say("The GPU reached " + GpuTemp + "\u00B0C, so its overclock was removed.", true); } } else hotGpu = 0;
                 bool asleep = hw.GpuAsleep; if (gpuSlept && !asleep && usedGpu != "normal") SendGpu();      // in case its clocks were lost while it slept
                 gpuSlept = asleep; if ((planCheck += seconds) >= 4) { planCheck = 0; FollowPlan(); }
                 if (cpuHeat.Step(seconds, CpuTemp, Active.CpuHeat, delegate { int use, mhz; hw.CpuLive(out use, out mhz); return mhz; })) SendCpu();
@@ -398,27 +395,27 @@ namespace TuneDeck
             }
         }
 
+        // The line is the only rule, however hot it gets. The laptop, the CPU and the GPU protect themselves against heat, so TuneDeck never overrides what the user set.
         void Fans(double seconds, int cpu, int gpu)
         {
             var temp = new[] { cpu, gpu };
             if (temp[0] < 0 && temp[1] < 0) { if (++noSensor >= 10) { Release("The temperature sensors stopped answering, so the laptop is controlling the fans again."); Warning = true; return; } if (noSensor < 3) return; }
             else noSensor = 0;
-            var want = new double[2];
+            var want = new double[2]; var top = new double[2];
             for (int i = 0; i < 2; i++)
             {
                 var f = fans[i]; int t = temp[i] >= 0 ? temp[i] : temp[1 - i];
-                if (t < 0) { want[i] = 100; continue; }
-                // follow rises at once, but ignore dips of less than 3 degrees, so the fans don't hunt up and down
-                if (f.Held < 0 || t > f.Held) f.Held = t; else if (t < f.Held - 3) f.Held = t + 3;
-                want[i] = Active.Fans[i].Safe(f.Held);
+                top[i] = Active.Fans[i].Top; if (t < 0) { want[i] = top[i]; continue; }
+                if (f.Held < 0 || Math.Abs(t - f.Held) > 1) f.Held = t;             // one degree up and down is only noise
+                want[i] = Active.Fans[i].At(f.Held);
             }
-            if (Active.BothFans) want[0] = want[1] = Math.Max(want[0], want[1]);
+            if (Active.BothFans) { want[0] = want[1] = Math.Max(want[0], want[1]); top[0] = top[1] = Math.Max(top[0], top[1]); }
             for (int i = 0; i < 2; i++)
             {
                 var f = fans[i];
                 if (f.Level < 0 || seconds <= 0) f.Level = want[i];
-                else if (want[i] > f.Level) f.Level = want[i] >= 80 ? want[i] : Math.Min(want[i], f.Level + 8 * seconds);
-                else f.Level = Math.Max(want[i], f.Level - 2 * seconds);
+                else if (want[i] > f.Level) f.Level = want[i] >= 80 ? want[i] : Math.Min(want[i], f.Level + 10 * seconds);
+                else f.Level = Math.Min(top[i], Math.Max(want[i], f.Level - 10 * seconds));     // about as fast as a real fan can follow, and never above the highest speed the line has
                 int now = (int)Math.Round(f.Level); f.SinceSent += seconds;
                 if (now == f.Sent && f.SinceSent < 30) continue;
                 if (Math.Abs(now - f.Sent) < 2 && now != 0 && now != 100 && Math.Abs(f.Level - want[i]) > 0.5 && f.SinceSent < 30) continue;
