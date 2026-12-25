@@ -77,6 +77,7 @@ namespace TuneDeck
         public bool SetEffect(int effect, int rgb) { LightEffect = effect; LightColor = rgb; return true; }
         public int ScreenLight() { return NoScreen ? -1 : Screen; }
         public bool SetScreenLight(int percent) { Screen = percent; return !NoScreen; }
+        public int KeysOnCalls; public bool KeysOn() { KeysOnCalls++; return true; }
         public void MicLamp(bool on) { MicLampOn = on; }
         public void CloseLive() { }
     }

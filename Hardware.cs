@@ -62,6 +62,7 @@ namespace TuneDeck
         int LightNow();                                                    // -1 = this laptop doesn't say
         bool SetLight(int level); bool SetEffect(int effect, int rgb);
         int ScreenLight(); bool SetScreenLight(int percent);               // -1 = no screen Windows can dim. Both take a moment
+        bool KeysOn();                                                     // asks the laptop to report its special keys. It forgets this at every start of Windows
         void MicLamp(bool on);                                             // the small lamp in the microphone key, on some models
         bool OnBattery();
         void CloseLive();                                                  // lets the GPU go to sleep while nobody is looking
@@ -72,7 +73,7 @@ namespace TuneDeck
         // ---------- ASUS ----------
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sec, uint mode, uint flags, IntPtr template);
         [DllImport("kernel32", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint code, byte[] input, int inLen, byte[] output, int outLen, out int got, IntPtr overlapped);
-        const uint Get = 0x53545344, Set = 0x53564544;                     // "DSTS" reads a value, "DEVS" changes one
+        const uint Get = 0x53545344, Set = 0x53564544, Init = 0x54494E49;  // "DSTS" reads a value, "DEVS" changes one, "INIT" switches the signals of the special keys on
         const uint DevMode = 0x00120075, DevVivoMode = 0x00110019, DevCpuTemp = 0x00120094, DevGpuTemp = 0x00120097;
         static readonly uint[] DevRpm = { 0x00110013, 0x00110014 }, DevSpeed = { 0x00110022, 0x00110023 }, DevCurve = { 0x00110024, 0x00110025 };
         readonly SafeFileHandle atk; readonly object gate = new object();
@@ -132,6 +133,7 @@ namespace TuneDeck
         }
         public int ScreenLight() { int v = ScreenLamp.Read(); screenHere = v >= 0; return v; }
         public bool SetScreenLight(int percent) { return ScreenLamp.Write(percent); }
+        public bool KeysOn() { var o = Call(Init, 0, new byte[4]); return o != null && BitConverter.ToInt32(o, 0) != 0; }
         public void MicLamp(bool on) { if (micLamp) Write(DevMicLamp, BitConverter.GetBytes(on ? 1 : 0)); }
 
         // ---------- set-up ----------

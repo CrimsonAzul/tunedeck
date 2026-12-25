@@ -14,7 +14,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("TuneDeck")]
 [assembly: AssemblyDescription("Fan curves, CPU and GPU tuning for ASUS laptops")]
-[assembly: AssemblyVersion("0.4.1.0")]
+[assembly: AssemblyVersion("0.4.2.0")]
 
 namespace TuneDeck
 {
@@ -215,10 +215,10 @@ namespace TuneDeck
                 bool battery = hw.OnBattery();                                // Windows also reports every percent of battery, which needs nothing
                 SystemEvents.PowerModeChanged += delegate(object s, PowerModeChangedEventArgs e)
                 {
-                    if (e.Mode == PowerModes.Suspend) host.Engine.Sleeping(); else if (e.Mode == PowerModes.Resume) { host.Do(host.Engine.AwakeAgain); host.Do(lights.Restore); }
+                    if (e.Mode == PowerModes.Suspend) host.Engine.Sleeping(); else if (e.Mode == PowerModes.Resume) { host.Do(host.Engine.AwakeAgain); host.Do(lights.Restore); keys.SwitchOn(); }
                     else { bool now = hw.OnBattery(); if (now != battery) { battery = now; host.Do(host.Engine.Reapply); } }
                 };
-                var sleep = new SleepWatch(host.Engine.Sleeping, delegate { host.Do(host.Engine.AwakeAgain); host.Do(lights.Restore); });      // laptops that never fully sleep don't always tell programs the usual way
+                var sleep = new SleepWatch(host.Engine.Sleeping, delegate { host.Do(host.Engine.AwakeAgain); host.Do(lights.Restore); keys.SwitchOn(); });      // laptops that never fully sleep don't always tell programs the usual way
                 app.SessionEnding += delegate { host.Shutdown(); };
                 app.DispatcherUnhandledException += delegate(object s, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e) { host.Log(e.Exception.ToString()); e.Handled = true; };      // a hiccup in the window shouldn't end the fan control
                 AppDomain.CurrentDomain.UnhandledException += delegate { host.Quit(); };

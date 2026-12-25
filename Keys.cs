@@ -63,11 +63,14 @@ namespace TuneDeck
         public HotKeys(Host host, Lights lights, bool pretend)
         {
             this.host = host; store = host.Store; this.lights = lights; Pretend = pretend; ui = Dispatcher.CurrentDispatcher; Notice = new Notice();
-            if (pretend) return;
+            if (pretend) { SwitchOn(); return; }
             window = new HwndSource(new HwndSourceParameters("TuneDeckKeys") { ParentWindow = new IntPtr(-3), WindowStyle = 0 }); window.AddHook(Hook);
             try { asus = new ManagementEventWatcher(@"root\wmi", "SELECT * FROM AsusAtkWmiEvent"); asus.EventArrived += delegate(object s, EventArrivedEventArgs e) { try { int id = Convert.ToInt32(e.NewEvent["EventID"]); ui.BeginInvoke(new Action(delegate { Pressed(id); })); } catch (Exception x) { host.Log(x.ToString()); } }; asus.Start(); }
             catch (Exception) { asus = null; }                             // not an ASUS laptop, or an old one
+            SwitchOn();
         }
+        // Without this the laptop keeps quiet about its special keys. Needed after every start of Windows, and again after sleep to be sure.
+        public void SwitchOn() { if (AsusKeys && !(Pretend && host.Hw is RealHardware)) host.Do(delegate { if (!host.Hw.KeysOn()) host.Log("The laptop didn't accept the command to report its special keys"); }); }
         public bool AsusKeys { get { return asus != null || Pretend && host.Hw.AsusModes; } }
 
         // ---------- what a key can do ----------
