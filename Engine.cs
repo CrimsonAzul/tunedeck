@@ -184,6 +184,36 @@ namespace TuneDeck
         }
     }
 
+    // A laptop tells how many rpm its fans make, but the curve is in percent, and half of the percent isn't half of the rpm. This says which percent a fan really runs at.
+    sealed class FanScale
+    {
+        // rpm / 100 at 0, 10, 20 ... 100%, measured on an FX516PM. Other models get the same shape, stretched to their own top speed.
+        static readonly int[][] shape = { new[] { 0, 8, 18, 26, 34, 41, 47, 52, 57, 62, 66 }, new[] { 0, 8, 17, 25, 33, 40, 46, 51, 57, 61, 66 } };
+        readonly Store store; readonly int[] top = { 6600, 6600 }, full = new int[2]; readonly bool[] known = new bool[2]; readonly bool measured;
+
+        public FanScale(Store store, string model)
+        {
+            this.store = store; measured = known[0] = known[1] = model != null && model.IndexOf("FX516PM", StringComparison.OrdinalIgnoreCase) >= 0; if (measured) return;
+            string s; int v; string[] p; lock (store) p = store.Options.TryGetValue("fantop", out s) ? s.Split(',') : new string[0];
+            for (int i = 0; i < 2 && p.Length == 2; i++) if (int.TryParse(p[i], out v) && v >= 1500 && v <= 12000) { top[i] = v; known[i] = true; }
+        }
+        // set = the speed TuneDeck asked for, -1 = none. flatOut = the fan was told to run at 100%
+        public int Percent(int fan, int rpm, int set, bool flatOut)
+        {
+            if (rpm < 0) return set;
+            full[fan] = flatOut ? full[fan] + 1 : 0;
+            // Ten looks at 100% show the top speed. One step less, because it goes up and down a little. After that it only goes up: a fan that runs slower isn't doing what it was told, and that has to stay visible.
+            if (!measured && rpm >= 1500 && (full[fan] >= 10 && !known[fan] || rpm > top[fan] * 1.05)) { top[fan] = rpm - 100; known[fan] |= full[fan] >= 10; if (known[fan]) Save(); }
+            return known[fan] || set < 0 ? Percent(fan, rpm, top[fan]) : set;
+        }
+        void Save() { lock (store) { store.Options["fantop"] = (known[0] ? top[0] : 0) + "," + (known[1] ? top[1] : 0); try { store.Save(); } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (InvalidOperationException) { } } }
+        public static int Percent(int fan, int rpm, int top)
+        {
+            var s = shape[fan]; double v = rpm * (double)s[10] / top; for (int k = 1; k <= 10; k++) if (v < s[k]) return (int)Math.Round(10 * (k - 1 + (v - s[k - 1]) / (s[k] - s[k - 1]))); return 100;
+        }
+        public static int Rpm(int fan, double percent, int top) { var s = shape[fan]; int k = Math.Min(9, (int)(percent / 10)); return (int)Math.Round((s[k] + (s[k + 1] - s[k]) * (percent / 10 - k)) * top / s[10] / 100) * 100; }       // for the simulated laptop
+    }
+
     sealed class FanState { public double Level = -1; public int Held = -1, Sent = -1; public double SinceSent = 1000; }
 
     sealed class Engine
@@ -207,6 +237,16 @@ namespace TuneDeck
             if (File.Exists(store.PathOf("in-control.flag"))) LoadOriginal();      // never put back after a crash, so the saved values are the real original
         }
 
+        // How fast a fan really turns, in the percent of the curve, whoever controls it. -1 = this laptop doesn't say.
+        FanScale scale;
+        public int RealLevel(int i, int rpm)
+        {
+            lock (gate)
+            {
+                if (scale == null) scale = new FanScale(store, hw.Model); int set = paused ? -1 : FanLevel(i), t = i == 0 ? CpuTemp : GpuTemp;
+                return scale.Percent(i, rpm, set, set == 100 || !paused && hw.Fans == FanKind.Curve && Active != null && Active.OwnFans && t >= 0 && Active.Fans[i].At(t) >= 100);
+            }
+        }
         public int FanLevel(int i) { return Active != null && Active.OwnFans && hw.Fans == FanKind.Speed ? (int)Math.Round(fans[i].Level) : -1; }
         void Say(string s, bool warn) { Message = s; Warning = warn; }
 

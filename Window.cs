@@ -29,7 +29,7 @@ namespace TuneDeck
     sealed class CurveView : FrameworkElement
     {
         const double Left = 40, Right = 16, Top = 12, Bottom = 28; const int MinT = 30, MaxT = 100;
-        public Curve[] Curves; public int Editing; public bool Off, Both; public int[] Temps = { -1, -1 }, Levels = { -1, -1 };      // Both: the fans work together, so one speed is for the two of them
+        public Curve[] Curves; public int Editing; public bool Off, Both; public int[] Temps = { -1, -1 }, Levels = { -1, -1 };      // Off: the line isn't used now. Both: the fans work together, so one speed is for the two of them
         public Action Changed = delegate { }; public object Sync = new object(); int drag = -1, sel = -1, hot = -1; Point mouse; bool over;
         static readonly Typeface face = new Typeface("Segoe UI");
 
@@ -62,14 +62,15 @@ namespace TuneDeck
                 if (front) for (int k = 0; k < line.Count; k++) { bool s = k == sel && IsKeyboardFocused; g.DrawEllipse(s ? Paint.Ink : Paint.Fan[i], new Pen(Paint.Card, 2), new Point(X(line[k][0]), Y(line[k][1])), k == drag || s ? 8 : 6.5, k == drag || s ? 8 : 6.5); }
                 if (!front) g.Pop();
             }
-            // where each chip is right now
-            for (int i = 0; i < 2; i++) if (Temps[i] >= MinT)
+            if (Off) g.Pop();
+            // The two dots are live: the temperature of each chip and the speed its fan really has, whoever controls it. They never take their height from the line.
+            for (int i = 0; i < 2; i++) if (Temps[i] >= 0 && Levels[i] >= 0)
             {
-                double x = X(Math.Min(MaxT, Temps[i])), y = Y(Levels[i] >= 0 ? Levels[i] : Curves[i].At(Temps[i]));
-                g.DrawLine(new Pen(Paint.Fan[i], 1) { DashStyle = new DashStyle(new double[] { 3, 4 }, 0) }, new Point(x, Y(0)), new Point(x, y));
-                g.DrawEllipse(Paint.Card, new Pen(Paint.Fan[i], 2), new Point(x, y), 5, 5);
+                var dot = new Point(X(Math.Min(MaxT, Temps[i])), Y(Levels[i]));
+                g.DrawLine(new Pen(Paint.Fan[i], 1) { DashStyle = new DashStyle(new double[] { 3, 4 }, 0) }, new Point(dot.X, Y(0)), dot);
+                g.DrawEllipse(Paint.Card, new Pen(Paint.Fan[i], 2), dot, 5, 5);
             }
-            if (Off) { g.Pop(); return; }
+            if (Off) return;
 
             if (hot >= 0 && drag < 0)            // what a click on this number would do
             {
@@ -279,7 +280,7 @@ namespace TuneDeck
         static double HueOf(int c) { var m = System.Drawing.Color.FromArgb(c >> 16 & 255, c >> 8 & 255, c & 255); return m.GetHue(); }
         void ShowLights()
         {
-            loading = true; var key = Get<Slider>("KeyLight"); if (Lights.Level >= 0) key.Value = Lights.Level; Get<TextBlock>("KeyLightText").Text = Lights.Level < 0 ? "Not set yet" : Glow.Level[Lights.Level]; Get<System.Windows.Shapes.Ellipse>("ColorDot").Fill = Fill(Lights.Color);
+            loading = true; var key = Get<Slider>("KeyLight"); if (Lights.Level >= 0) key.Value = Lights.Level; Get<TextBlock>("KeyLightText").Text = Lights.Level < 0 ? "Not set" : Glow.Level[Lights.Level]; Get<System.Windows.Shapes.Ellipse>("ColorDot").Fill = Fill(Lights.Color);
             var screen = Get<Slider>("ScreenLight"); Get<FrameworkElement>("ScreenBox").Visibility = host.Hw.ScreenHere ? Visibility.Visible : Visibility.Collapsed; if (Lights.Screen >= 0 && !screen.IsMouseCaptureWithin) { screen.Value = Lights.Screen; } Get<TextBlock>("ScreenText").Text = Lights.Screen < 0 ? "" : Lights.Screen + "%";
             Get<FrameworkElement>("LightsBox").Visibility = host.Hw.HasLight || host.Hw.ScreenHere ? Visibility.Visible : Visibility.Collapsed; int i = 0; foreach (RadioButton r in Get<UniformGrid>("EffectSeg").Children) r.IsChecked = i++ == Lights.Effect;
             var hue = Get<Slider>("Hue"); if (!hue.IsMouseCaptureWithin) hue.Value = HueOf(Lights.Color); Get<UniformGrid>("Swatches").Opacity = Lights.Effect == 2 ? 0.45 : 1; loading = false;
@@ -343,7 +344,8 @@ namespace TuneDeck
         void Reveal(Profile p)                       // null = off: the last profile stays visible, greyed out
         {
             off = p == null; var list = Get<ListBox>("List"); loading = true; list.SelectedIndex = off ? 0 : 1 + store.Profiles.IndexOf(p); loading = false;
-            foreach (var n in new[] { "Body", "Auto" }) { var b = Get<FrameworkElement>(n); b.IsEnabled = !off; b.Opacity = off ? 0.35 : 1; }
+            Get<FrameworkElement>("Body").IsEnabled = Get<FrameworkElement>("Auto").IsEnabled = !off;
+            foreach (var n in new[] { "Tabs", "FanSwitches", "FanPresets", "HeatView", "Tuning", "Auto" }) Get<FrameworkElement>(n).Opacity = off ? 0.35 : 1;       // the graph itself stays bright, because its dots are live
             Get<TextBox>("Title").IsReadOnly = off; Get<Button>("Copy").Visibility = Get<Button>("Delete").Visibility = off ? Visibility.Hidden : Visibility.Visible;
             Show(p ?? cur);
         }
@@ -403,7 +405,7 @@ namespace TuneDeck
             Get<TextBlock>("MaxMhzText").Text = cur.MaxMhz == 0 ? "No limit" : (cur.MaxMhz / 1000.0).ToString("0.0", CultureInfo.CurrentCulture) + " GHz";
             Get<TextBlock>("CoreText").Text = cur.GpuCore == 0 ? "Normal" : Signed(cur.GpuCore) + " MHz"; Get<TextBlock>("MemText").Text = cur.GpuMemory == 0 ? "Normal" : Signed(cur.GpuMemory) + " MHz"; Get<TextBlock>("LimitText").Text = cur.GpuLimit == 0 ? "No limit" : cur.GpuLimit + " MHz";
             Get<TextBlock>("CpuHeatText").Text = cur.CpuHeat == 0 ? "No limit" : cur.CpuHeat + "\u00B0C"; Get<TextBlock>("GpuHeatText").Text = cur.GpuHeat == 0 ? "No limit" : cur.GpuHeat + "\u00B0C"; history.Limit = new[] { cur.CpuHeat, cur.GpuHeat }; history.InvalidateVisual();
-            Get<CheckBox>("BothFans").IsEnabled = cur.OwnFans; chart.Off = !cur.OwnFans; chart.Both = cur.BothFans && host.Hw.Fans != FanKind.Curve; chart.InvalidateVisual();
+            Get<CheckBox>("BothFans").IsEnabled = cur.OwnFans; chart.Off = off || !cur.OwnFans; chart.Both = cur.BothFans && host.Hw.Fans != FanKind.Curve; chart.InvalidateVisual();
             loading = true; string r; Get<CheckBox>("OnAc").IsChecked = store.Rules.TryGetValue("ac", out r) && r == cur.Name; Get<CheckBox>("OnBattery").IsChecked = store.Rules.TryGetValue("battery", out r) && r == cur.Name; loading = false;
             Games(); Side();
         }
@@ -433,7 +435,6 @@ namespace TuneDeck
 
         // ---------- live values and the message bar, twice a second ----------
         static string Num(int v, string unit) { return v < 0 ? "\u2013" : v + unit; }
-        static bool Same(Profile a, Profile b) { return a.ToLines().Skip(1).Where(l => !l.StartsWith("kept=")).SequenceEqual(b.ToLines().Skip(1).Where(l => !l.StartsWith("kept="))); }
         string onName;
 
         public void Refresh()
@@ -444,7 +445,7 @@ namespace TuneDeck
             Get<TextBlock>("GpuSub").Text = g.Asleep ? "Asleep, saving power" : Num(g.Use, "%") + (g.Clock > 0 ? "  \u00B7  " + g.Clock + " MHz" : "") + (g.Watts >= 0 ? "  \u00B7  " + Math.Round(g.Watts) + " W" : ""); Get<TextBlock>("GpuWhy").Text = Held(g.Limits, g.Use);
             Get<TextBlock>("FanBig").Text = l.Rpm[0] < 0 && l.Rpm[1] < 0 ? "\u2013" : Num(l.Rpm[0], "") + " / " + Num(l.Rpm[1], "");
             Get<TextBlock>("FanSub").Text = "rpm  \u00B7  " + (on == null || !on.OwnFans ? "the laptop decides" : l.Level[0] >= 0 ? "set to " + l.Level[0] + "% / " + l.Level[1] + "%" : "following your curve");
-            if (chart.Temps[0] != l.CpuTemp || chart.Temps[1] != l.GpuTemp || !chart.Levels.SequenceEqual(l.Level)) { chart.Temps = new[] { l.CpuTemp, l.GpuTemp }; chart.Levels = on != null && on.Name == cur.Name && Same(on, cur) ? l.Level : new[] { -1, -1 }; chart.InvalidateVisual(); }
+            if (chart.Temps[0] != l.CpuTemp || chart.Temps[1] != l.GpuTemp || !chart.Levels.SequenceEqual(l.Real)) { chart.Temps = new[] { l.CpuTemp, l.GpuTemp }; chart.Levels = l.Real; chart.InvalidateVisual(); }
 
             string name = on == null ? "" : on.Name; if (name != onName) { onName = name; Side(); }
             if (served == asked && name != (off ? "" : cur.Name)) { var there = on == null ? null : store.Find(name); if (on == null || there != null) { Reveal(there); return; } }       // a rule, the tray menu or a safety stop changed it

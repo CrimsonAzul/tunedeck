@@ -14,11 +14,12 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("TuneDeck")]
 [assembly: AssemblyDescription("Fan curves, CPU and GPU tuning for ASUS laptops")]
-[assembly: AssemblyVersion("0.4.0.0")]
+[assembly: AssemblyVersion("0.4.1.0")]
 
 namespace TuneDeck
 {
-    sealed class Live { public int CpuTemp = -1, GpuTemp = -1, CpuUse = -1, CpuMhz = -1; public int[] Rpm = { -1, -1 }, Level = { -1, -1 }; public GpuLive Gpu = new GpuLive(); }
+    // Level = the fan speed TuneDeck asked for, Real = the one the fans have, both in percent
+    sealed class Live { public int CpuTemp = -1, GpuTemp = -1, CpuUse = -1, CpuMhz = -1; public int[] Rpm = { -1, -1 }, Level = { -1, -1 }, Real = { -1, -1 }; public GpuLive Gpu = new GpuLive(); }
 
     // One background thread does everything that touches the laptop, so two things never happen at once
     sealed class Host
@@ -82,7 +83,7 @@ namespace TuneDeck
         {
             var l = new Live { CpuTemp = Engine.CpuTemp, GpuTemp = Engine.GpuTemp, Gpu = Hw.ReadGpuLive() };
             Hw.CpuLive(out l.CpuUse, out l.CpuMhz);
-            for (int i = 0; i < 2; i++) { l.Rpm[i] = Hw.FanRpm(i); l.Level[i] = Engine.FanLevel(i); }
+            for (int i = 0; i < 2; i++) { l.Rpm[i] = Hw.FanRpm(i); l.Level[i] = Engine.FanLevel(i); l.Real[i] = Engine.RealLevel(i, l.Rpm[i]); }
             Now = l;
         }
         readonly HashSet<string> stubborn = new HashSet<string>();                 // couldn't be closed without administrator rights, so don't keep trying

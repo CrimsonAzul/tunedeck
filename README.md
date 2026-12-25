@@ -16,7 +16,7 @@ A profile holds everything together:
 - GPU clock, memory and speed limit, up or down
 - a temperature limit for the CPU and GPU
 
-Pick a profile to turn it on. Changes apply by themselves. For one steady fan speed, click a percentage next to the fan curve. **Off** puts your CPU and GPU settings back, sets the ASUS mode to Balanced, and lets the laptop run its own fans.
+Pick a profile to turn it on. Changes apply by themselves. For one steady fan speed, click a percentage next to the fan curve. The two dots in the graph always show the real temperature and fan speed, also when your curve is off. **Off** puts your CPU and GPU settings back, sets the ASUS mode to Balanced, and lets the laptop run its own fans.
 
 Profiles can also turn on when you plug in, go on battery, or start a program. The one you picked last comes back the next time TuneDeck starts.
 
@@ -84,6 +84,6 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Out .\test.exe -Extra .\Se
 .\test.exe test-output
 ```
 
-The results are written to `test-output\result.txt`. They include thousands of random actions with random hardware failures. Add `engine`, `random`, `window`, `lights` or `monkey` to run only one part. `keys` tries a real hotkey and mutes the real microphones for a moment.
+The results are written to `test-output\result.txt`. They include thousands of random actions with random hardware failures. Add `engine`, `random`, `window`, `lights`, `dots` or `monkey` to run only one part. `keys` tries a real hotkey and mutes the real microphones for a moment.
 
 `tools\crash.ps1` starts the demo, then kills it, ends it with everything it started, or freezes it, and checks that everything is put back.

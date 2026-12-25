@@ -34,14 +34,15 @@ namespace TuneDeck
             Cpu += (c - Cpu) * k; Gpu += (g - Gpu) * k;
         }
 
-        public string Model { get { return "Simulated laptop"; } }
+        public string Name = "Simulated laptop"; public string Model { get { return Name; } }
         public FanKind Fans { get { return Kind; } }
         public bool HasNvidia { get { return true; } }
         public bool Admin { get { return IsAdmin; } }
         public int GpuMaxClock { get { return 2100; } }
         public int CpuTemp() { return DeadSensors ? -1 : (int)Cpu; }
         public int GpuTemp() { return DeadSensors || GpuAsleep ? -1 : (int)Gpu; }
-        public int FanRpm(int fan) { return (int)(Fan[fan] * 0.6) * 100; }
+        public int TopRpm = 6600; public bool NoRpm;
+        public int FanRpm(int fan) { return NoRpm ? -1 : FanScale.Rpm(fan, Fan[fan], TopRpm); }
         public bool AsusModes { get { return PowerMode == null; } }
         public string ReadPowerMode() { return PowerMode; }
         public bool WritePowerMode(string mode) { PowerMode = mode; Save(); return true; }

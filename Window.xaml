@@ -191,7 +191,7 @@
               <Border x:Name="HistoryHost"/>
             </DockPanel>
             <DockPanel x:Name="FanView">
-            <WrapPanel DockPanel.Dock="Top" Margin="0,6,0,2">
+            <WrapPanel x:Name="FanSwitches" DockPanel.Dock="Top" Margin="0,6,0,2">
               <Border Style="{StaticResource SegBox}" Margin="0,2,14,2"><StackPanel Orientation="Horizontal">
                 <RadioButton x:Name="EditCpu" GroupName="edit" Style="{StaticResource Seg}" MinWidth="84" IsChecked="True"><StackPanel Orientation="Horizontal"><Ellipse Width="9" Height="9" Fill="#3987E5" Margin="0,1,7,0"/><TextBlock Text="CPU fan"/></StackPanel></RadioButton>
                 <RadioButton x:Name="EditGpu" GroupName="edit" Style="{StaticResource Seg}" MinWidth="84"><StackPanel Orientation="Horizontal"><Ellipse Width="9" Height="9" Fill="#D95926" Margin="0,1,7,0"/><TextBlock Text="GPU fan"/></StackPanel></RadioButton>
@@ -199,7 +199,7 @@
               <CheckBox x:Name="OwnFans" Content="Use my curve" Margin="0,4,14,4"/>
               <CheckBox x:Name="BothFans" Content="Fans work together" Margin="0,4,0,4" ToolTip="Both fans follow whichever chip needs more cooling. In most laptops they cool the same heatpipes, so this usually cools better for the same noise."/>
             </WrapPanel>
-            <DockPanel DockPanel.Dock="Bottom">
+            <DockPanel x:Name="FanPresets" DockPanel.Dock="Bottom">
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Bottom"><Button x:Name="PreQuiet" Style="{StaticResource Quiet}" Content="Quiet"/><Button x:Name="PreNormal" Style="{StaticResource Quiet}" Content="Normal"/><Button x:Name="PreCool" Style="{StaticResource Quiet}" Content="Cool"/></StackPanel>
               <TextBlock x:Name="CurveHint" Style="{StaticResource S}" VerticalAlignment="Center"/>
             </DockPanel>
@@ -209,7 +209,7 @@
           </DockPanel>
         </Border>
 
-        <Border Grid.Column="2" Style="{StaticResource CardBox}" Padding="16,12,8,12">
+        <Border x:Name="Tuning" Grid.Column="2" Style="{StaticResource CardBox}" Padding="16,12,8,12">
           <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="0,0,8,0">
             <TextBlock x:Name="ModeText" Text="ASUS mode" ToolTip="How much power the laptop's own firmware allows the CPU and GPU"/>
             <Border Style="{StaticResource SegBox}"><UniformGrid x:Name="ModeSeg" Rows="1"><RadioButton Style="{StaticResource Seg}" GroupName="m" Tag="2" Content="Silent"/><RadioButton Style="{StaticResource Seg}" GroupName="m" Tag="0" Content="Balanced"/><RadioButton Style="{StaticResource Seg}" GroupName="m" Tag="1" Content="Turbo"/></UniformGrid></Border>
