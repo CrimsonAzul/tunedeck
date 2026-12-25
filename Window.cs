@@ -167,8 +167,9 @@ namespace TuneDeck
     sealed class Deck
     {
         readonly Host host; readonly Store store; Window w; Profile cur; bool loading; CurveView chart; HistoryView history; Live seen; List<Found> othersSeen; volatile bool clearing; DispatcherTimer timer, saver; string barState = "", shownGpu; int asked; volatile int served; bool off; Action barA, barB;
-        public Action<string> RestartAsAdmin = delegate { };
-        public Deck(Host host) { this.host = host; store = host.Store; }
+        public Action<string> RestartAsAdmin = delegate { }; public readonly Lights Lights; public readonly HotKeys Keys; string recording; Button recordingBox; DateTime screenRead;
+        public Deck(Host host, Lights lights = null, HotKeys keys = null) { this.host = host; store = host.Store; Lights = lights ?? new Lights(host); Keys = keys ?? new HotKeys(host, Lights, true); }
+        public bool InFront { get { return w != null && w.IsActive; } }
         public Window View { get { return w; } }
         T Get<T>(string name) where T : class { var o = w.FindName(name) as T; if (o == null) throw new InvalidOperationException("Window.xaml has no " + name); return o; }
         [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr h, int what, ref int value, int size);
@@ -176,9 +177,10 @@ namespace TuneDeck
         public void Close() { if (w != null) w.Close(); }
         public void Open()
         {
-            if (w != null) { if (w.WindowState == WindowState.Minimized) w.WindowState = WindowState.Normal; w.Activate(); return; }
-            Build(); w.Show(); w.Activate();
+            if (w != null) { if (w.WindowState == WindowState.Minimized) w.WindowState = WindowState.Normal; Front(); return; }
+            Build(); w.Show(); Front();
         }
+        void Front() { w.Activate(); if (!w.IsActive) { w.Topmost = true; w.Topmost = false; w.Activate(); } }       // after one of the laptop's own keys, Windows doesn't always let a window come forward
 
         public void Build()
         {
@@ -200,7 +202,7 @@ namespace TuneDeck
             {
                 if (store.Profiles.Count < 2 || MessageBox.Show(w, "Delete the profile \"" + cur.Name + "\"? The laptop takes over until you pick another one.", "TuneDeck", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
                 lock (store) { foreach (var r in store.Rules.Where(r => r.Value == cur.Name).Select(r => r.Key).ToArray()) store.Rules.Remove(r); store.Profiles.Remove(cur); }
-                cur = store.Profiles[0]; Fill(); Choose(null);
+                Keys.Renamed(cur.Name, null); cur = store.Profiles[0]; Fill(); Choose(null);
             };
             var title = Get<TextBox>("Title"); title.LostKeyboardFocus += delegate { Rename(title.Text); }; title.KeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Enter) { Rename(title.Text); chart.Focus(); } else if (e.Key == Key.Escape) { title.Text = off ? "Off" : cur.Name; chart.Focus(); } };
             Get<Button>("BarA").Click += delegate { if (barA != null) barA(); Refresh(); }; Get<Button>("BarB").Click += delegate { if (barB != null) barB(); Refresh(); };
@@ -227,6 +229,7 @@ namespace TuneDeck
             if (!host.Hw.HasNvidia) Get<StackPanel>("GpuBox").Visibility = Get<StackPanel>("GpuHeatBox").Visibility = Visibility.Collapsed; Tab();
             Get<TextBlock>("CantText").Text = (host.Hw.HasNvidia ? "" : "No NVIDIA GPU found. ") + "Not in TuneDeck: power limits in watts, and CPU voltage.";
 
+            LightControls(); KeyControls();
             timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) }; timer.Tick += delegate { Refresh(); }; timer.Start();
             host.WindowOpen = true; asked = served; if (cur == null || !store.Profiles.Contains(cur)) cur = store.Profiles[0]; Fill(); var now = host.Engine.Active; Reveal(now == null ? null : store.Find(now.Name)); Refresh();
         }
@@ -238,7 +241,7 @@ namespace TuneDeck
         }
 
         // ---------- the Settings page ----------
-        void Settings(bool open) { Get<FrameworkElement>("SettingsView").Visibility = open ? Visibility.Visible : Visibility.Collapsed; Get<FrameworkElement>("MainView").Visibility = open ? Visibility.Collapsed : Visibility.Visible; if (open) ShowOthers(); }
+        void Settings(bool open) { Get<FrameworkElement>("SettingsView").Visibility = open ? Visibility.Visible : Visibility.Collapsed; Get<FrameworkElement>("MainView").Visibility = open ? Visibility.Collapsed : Visibility.Visible; if (open) { ShowOthers(); ShowKeys(); } else StopRecording(); }
         void Option(string name, string key) { var c = Get<CheckBox>(name); c.IsChecked = store.Options.ContainsKey(key); c.Click += delegate { lock (store) { if (c.IsChecked == true) store.Options[key] = "1"; else store.Options.Remove(key); } saver.Stop(); saver.Start(); }; }
         void Clear() { InBackground("Closing them...", host.Rivals.Clear, "They're closed."); }
         void InBackground(string busy, Func<string> work, string done)       // never on the hardware thread: Windows may be waiting for the user's permission
@@ -258,6 +261,61 @@ namespace TuneDeck
             bool any = all.Any(f => !f.Off); if (!any) box.Children.Add(new TextBlock { Text = "\u2713  Nothing is interfering right now.", Foreground = Paint.Soft, Margin = new Thickness(0, 5, 0, 0) });
             bool admin = !host.Sys.Admin && all.Any(f => f.Services.Count > 0); var close = Get<Button>("ClearAll"); close.Visibility = any ? Visibility.Visible : Visibility.Collapsed; close.IsEnabled = !clearing; close.Content = admin ? "Close them all (asks for permission)" : "Close them all";
             var back = Get<Button>("RestoreServices"); back.Visibility = host.Rivals.CanRestore ? Visibility.Visible : Visibility.Collapsed; back.IsEnabled = !clearing;
+        }
+
+        // ---------- keyboard light and screen: the same for every profile ----------
+        void LightControls()
+        {
+            var hw = host.Hw; Get<FrameworkElement>("KeyLightBox").Visibility = hw.HasLight ? Visibility.Visible : Visibility.Collapsed; Get<FrameworkElement>("OpenEffects").Visibility = hw.HasEffects ? Visibility.Visible : Visibility.Collapsed;
+            var key = Get<Slider>("KeyLight"); key.ValueChanged += delegate { if (!loading) { Lights.SetLevel((int)key.Value); ShowLights(); } }; var screen = Get<Slider>("ScreenLight"); screen.ValueChanged += delegate { if (!loading) { Lights.SetScreen((int)screen.Value); ShowLights(); } };
+            var popup = Get<Popup>("Effects"); var open = Get<Button>("OpenEffects"); popup.PlacementTarget = open; DateTime closed = DateTime.MinValue; popup.Closed += delegate { closed = DateTime.UtcNow; }; open.Click += delegate { if ((DateTime.UtcNow - closed).TotalMilliseconds > 200) popup.IsOpen = true; };       // a click on the button also closes it
+            var seg = Get<UniformGrid>("EffectSeg"); for (int i = 0; i < (hw.HasColors ? Glow.Effect.Length : 2); i++) { int n = i; var b = new RadioButton { Content = Glow.Effect[i], Style = (Style)w.FindResource("Seg"), GroupName = "effect", FontSize = 12 }; b.Checked += delegate { if (loading) return; Lights.SetEffect(n, Lights.Color); ShowLights(); }; seg.Children.Add(b); }
+            Get<FrameworkElement>("ColorBox").Visibility = Get<FrameworkElement>("ColorDot").Visibility = hw.HasColors ? Visibility.Visible : Visibility.Collapsed; Get<TextBlock>("LightNote").Text = hw.HasColors ? "The same for every profile." : "This keyboard has lamps of one colour, so there's no colour to pick. The same for every profile.";
+            var swatches = Get<UniformGrid>("Swatches"); if (hw.HasColors) foreach (int c in Glow.Colors) { int color = c; var b = new Button { Background = Fill(c), Width = 40, Height = 30, Padding = new Thickness(0), Margin = new Thickness(0, 0, 0, 7), Tag = c }; System.Windows.Automation.AutomationProperties.SetName(b, "Colour #" + c.ToString("X6")); b.Click += delegate { Lights.SetEffect(Lights.Effect == 2 ? 0 : Lights.Effect, color); ShowLights(); }; swatches.Children.Add(b); }
+            var hue = Get<Slider>("Hue"); hue.ValueChanged += delegate { if (!loading) { Lights.SetEffect(Lights.Effect == 2 ? 0 : Lights.Effect, OfHue(hue.Value)); ShowLights(); } }; screenRead = DateTime.MinValue; ShowLights();
+        }
+        static Brush Fill(int rgb) { var b = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb)); b.Freeze(); return b; }
+        public static int OfHue(double h) { Func<double, int> part = delegate(double n) { double k = (n + h / 60) % 6; return (int)Math.Round(255 * (1 - Math.Max(0, Math.Min(1, Math.Min(k, 4 - k))))); }; return part(5) << 16 | part(3) << 8 | part(1); }
+        static double HueOf(int c) { var m = System.Drawing.Color.FromArgb(c >> 16 & 255, c >> 8 & 255, c & 255); return m.GetHue(); }
+        void ShowLights()
+        {
+            loading = true; var key = Get<Slider>("KeyLight"); if (Lights.Level >= 0) key.Value = Lights.Level; Get<TextBlock>("KeyLightText").Text = Lights.Level < 0 ? "Not set yet" : Glow.Level[Lights.Level]; Get<System.Windows.Shapes.Ellipse>("ColorDot").Fill = Fill(Lights.Color);
+            var screen = Get<Slider>("ScreenLight"); Get<FrameworkElement>("ScreenBox").Visibility = host.Hw.ScreenHere ? Visibility.Visible : Visibility.Collapsed; if (Lights.Screen >= 0 && !screen.IsMouseCaptureWithin) { screen.Value = Lights.Screen; } Get<TextBlock>("ScreenText").Text = Lights.Screen < 0 ? "" : Lights.Screen + "%";
+            Get<FrameworkElement>("LightsBox").Visibility = host.Hw.HasLight || host.Hw.ScreenHere ? Visibility.Visible : Visibility.Collapsed; int i = 0; foreach (RadioButton r in Get<UniformGrid>("EffectSeg").Children) r.IsChecked = i++ == Lights.Effect;
+            var hue = Get<Slider>("Hue"); if (!hue.IsMouseCaptureWithin) hue.Value = HueOf(Lights.Color); Get<UniformGrid>("Swatches").Opacity = Lights.Effect == 2 ? 0.45 : 1; loading = false;
+        }
+
+        // ---------- hotkeys ----------
+        void KeyControls()
+        {
+            var special = Get<CheckBox>("SpecialKeys"); special.IsChecked = Keys.SpecialOn; special.Click += delegate { Keys.SpecialOn = special.IsChecked == true; ShowKeys(); };
+            special.Visibility = Get<FrameworkElement>("SpecialText").Visibility = Keys.AsusKeys ? Visibility.Visible : Visibility.Collapsed; Get<TextBlock>("KeyText").Text = "";
+            w.PreviewKeyDown += delegate(object s, KeyEventArgs e) { if (recording == null) return; e.Handled = true; var k = e.Key == Key.System ? e.SystemKey : e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key; Typed(k, (int)Keyboard.Modifiers); }; w.Deactivated += delegate { StopRecording(); }; w.Closing += delegate { StopRecording(); };
+        }
+        public void Typed(Key k, int mods)
+        {
+            if (recording == null || k == Key.LeftCtrl || k == Key.RightCtrl || k == Key.LeftAlt || k == Key.RightAlt || k == Key.LeftShift || k == Key.RightShift || k == Key.LWin || k == Key.RWin || k == Key.DeadCharProcessed) return;
+            if (mods == 0 && k == Key.Escape) { StopRecording(); return; } if (mods == 0 && (k == Key.Back || k == Key.Delete)) { Chose(null); return; }
+            int vk = KeyInterop.VirtualKeyFromKey(k); if (vk <= 0) return; if (!TuneDeck.Keys.Allowed(mods, vk)) { Get<TextBlock>("KeyText").Text = "Hold Ctrl, Alt or the Windows key as well. Otherwise that key would stop working everywhere else."; return; }
+            Chose(mods + ":" + vk);
+        }
+        void Chose(string key) { string id = recording; recording = null; Keys.Recorded = null; string problem = Keys.Assign(id, key); ShowKeys(); Get<TextBlock>("KeyText").Text = problem ?? ""; }
+        void Record(string id, Button box) { StopRecording(); recording = id; recordingBox = box; Keys.Release(); Keys.Recorded = Chose; box.Content = "Press keys\u2026"; box.Background = Paint.Of("#3A4A66"); Get<TextBlock>("KeyText").Text = ""; }
+        void StopRecording() { if (recording == null) return; recording = null; Keys.Recorded = null; Keys.Apply(); if (w != null) ShowKeys(); }
+        void ShowKeys()
+        {
+            bool asus = Keys.AsusKeys, busy = asus && Keys.AsusServiceRuns(); var special = Get<CheckBox>("SpecialKeys"); special.IsEnabled = !busy;
+            Get<TextBlock>("SpecialText").Text = busy ? "ASUS Optimization is running and looks after these keys itself." : "The microphone key, the Armoury Crate key (opens TuneDeck), Fn + F5 (next profile) and the keyboard light keys. ASUS's own program isn't running, so TuneDeck does it.";
+            var natural = new Dictionary<string, string>(); if (asus && !busy && Keys.SpecialOn) foreach (var n in TuneDeck.Keys.Natural) if (!natural.ContainsKey(n.Value)) natural[n.Value] = TuneDeck.Keys.Special[n.Key];
+            var box = Get<StackPanel>("KeyRows"); box.Children.Clear();
+            foreach (var a in Keys.Actions())
+            {
+                string id = a.Id, key = Keys.KeyOf(id), also; var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3), Tag = id };
+                var clear = new Button { Content = "\u2715", Style = (Style)w.FindResource("Quiet"), Padding = new Thickness(8, 5, 8, 5), Visibility = key == null ? Visibility.Hidden : Visibility.Visible, ToolTip = "Clear" }; System.Windows.Automation.AutomationProperties.SetName(clear, "Clear: " + a.Name); clear.Click += delegate { StopRecording(); Keys.Assign(id, null); ShowKeys(); }; DockPanel.SetDock(clear, Dock.Right); row.Children.Add(clear);
+                var pick = new Button { Content = key == null ? "Not set" : TuneDeck.Keys.Name(key), MinWidth = 170, Foreground = key == null ? Paint.Soft : Paint.Ink }; System.Windows.Automation.AutomationProperties.SetName(pick, a.Name + ": " + pick.Content); pick.Click += delegate { Record(id, pick); }; DockPanel.SetDock(pick, Dock.Right); row.Children.Add(pick);
+                if (natural.TryGetValue(id, out also)) { var t = new TextBlock { Text = also, Foreground = Paint.Soft, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 12, 0) }; DockPanel.SetDock(t, Dock.Right); row.Children.Add(t); }
+                row.Children.Add(new TextBlock { Text = a.Name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }); box.Children.Add(row);
+            }
         }
 
         // ---------- wiring helpers ----------
@@ -295,7 +353,7 @@ namespace TuneDeck
             if (off) return; to = new string(to.Where(c => c != '[' && c != ']' && c != '=' && c != '"' && !char.IsControl(c)).ToArray()).Trim();
             if (to.Length == 0 || to == cur.Name || to == "rules" || to == "options") { Get<TextBox>("Title").Text = cur.Name; return; }
             string old = cur.Name; to = Free(to); lock (store) { cur.Name = to; foreach (var r in store.Rules.Where(r => r.Value == old).Select(r => r.Key).ToArray()) store.Rules[r] = to; }
-            string next = to; host.Do(delegate { host.Engine.Rename(old, next); }); Asked();      // after anything that is still waiting with the old name
+            string next = to; host.Do(delegate { host.Engine.Rename(old, next); }); Asked(); Keys.Renamed(old, next);      // after anything that is still waiting with the old name
             Edited(); Fill(); Reveal(cur);
         }
 
@@ -392,6 +450,7 @@ namespace TuneDeck
             if (served == asked && name != (off ? "" : cur.Name)) { var there = on == null ? null : store.Find(name); if (on == null || there != null) { Reveal(there); return; } }       // a rule, the tray menu or a safety stop changed it
             if (shownGpu != cur.GpuKey && !saver.IsEnabled) Show(cur);                                                            // the GPU clocks were undone
             Get<Button>("Delete").IsEnabled = store.Profiles.Count > 1;
+            ShowLights(); if ((DateTime.UtcNow - screenRead).TotalSeconds > 3) { screenRead = DateTime.UtcNow; System.Threading.ThreadPool.QueueUserWorkItem(delegate { try { Lights.ReadScreen(); } catch (Exception x) { host.Log(x.ToString()); } }); }       // the screen can also be dimmed elsewhere
 
             if (seen != l) { seen = l; if (l.CpuTemp >= 0 || l.GpuTemp >= 0) history.Add(l.CpuTemp, l.GpuTemp, DateTime.UtcNow); }
             var held = new List<string>(); if (e.CpuCap > 0) held.Add("Holding the CPU at " + (e.CpuCap / 1000.0).ToString("0.0") + " GHz."); if (e.GpuCap > 0) held.Add("Holding the GPU at " + e.GpuCap + " MHz.");

@@ -32,7 +32,7 @@ namespace TuneDeck
         public static readonly Rival[] Known =
         {
             new Rival { Name = "Armoury Crate", Note = "Sets ASUS modes, fan curves and clocks", Programs = new[] { "armourycrate.exe", "armourycrate.usersessionhelper.exe", "armourycrate.service.exe", "armourycratecontrolinterface.exe" }, Services = new[] { "ArmouryCrateService", "ArmouryCrateControlInterface" } },
-            new Rival { Name = "ASUS Optimization", Note = "Changes the ASUS mode. Some Fn keys may stop working without it", Programs = new[] { "asusoptimization.exe", "asusoptimizationstartuptask.exe" }, Services = new[] { "ASUSOptimization" } },
+            new Rival { Name = "ASUS Optimization", Note = "Changes the ASUS mode and looks after the special keys. When it's off, TuneDeck does that", Programs = new[] { "asusoptimization.exe", "asusoptimizationstartuptask.exe" }, Services = new[] { "ASUSOptimization" } },
             new Rival { Name = "G-Helper", Note = "Sets ASUS modes, fans and clocks", Programs = new[] { "ghelper.exe" } },
             new Rival { Name = "ThrottleStop", Note = "Sets CPU speed and power", Programs = new[] { "throttlestop.exe" } },
             new Rival { Name = "MSI Afterburner", Note = "Sets GPU clocks", Programs = new[] { "msiafterburner.exe" } },

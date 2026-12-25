@@ -23,10 +23,10 @@ $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); 
 $bw.Write($png); $bw.Close()
 
 $refs = 'PresentationFramework', 'PresentationCore', 'WindowsBase' | ForEach-Object { "/r:$fw\WPF\$_.dll" }
-$refs += 'System', 'System.Core', 'System.Xaml', 'System.Drawing', 'System.Windows.Forms', 'System.ServiceProcess', 'System.Web.Extensions' | ForEach-Object { "/r:$fw\$_.dll" }
+$refs += 'System', 'System.Core', 'System.Xaml', 'System.Drawing', 'System.Windows.Forms', 'System.ServiceProcess', 'System.Web.Extensions', 'System.Management' | ForEach-Object { "/r:$fw\$_.dll" }
 $opts = @('/nologo', '/target:winexe', '/optimize+', '/platform:x64', "/win32icon:$ico", "/resource:$PSScriptRoot\Window.xaml,Window.xaml", "/out:$Out")
 if ($Extra) { $opts += '/define:SELFTEST' }; if ($Define) { $opts += "/define:$Define" }
-$src = @('Hardware.cs', 'Engine.cs', 'Rivals.cs', 'Sim.cs', 'Window.cs', 'Program.cs', 'Updater.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }); if ($Extra) { $src += $Extra }
+$src = @('Hardware.cs', 'Lights.cs', 'Engine.cs', 'Keys.cs', 'Rivals.cs', 'Sim.cs', 'Window.cs', 'Program.cs', 'Updater.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }); if ($Extra) { $src += $Extra }
 & "$fw\csc.exe" $opts $refs $src
 $code = $LASTEXITCODE
 Remove-Item $ico

@@ -66,6 +66,17 @@ namespace TuneDeck
         public GpuLive ReadGpuLive() { return GpuAsleep ? new GpuLive { Asleep = true } : new GpuLive { Use = (int)(GpuLoad * 100), Temp = (int)Gpu, Clock = Math.Min(Limit > 0 ? Limit : 9999, 1700 + Core), Memory = 7001 + Memory, Watts = 25 + GpuLoad * 55, Limits = GpuLoad > 0.9 ? 4UL : 0UL }; }
         public void CpuLive(out int use, out int mhz) { use = (int)(CpuLoad * 100); mhz = Plan.BoostAc > 0 ? 4300 : 3200; if (Plan.MaxAc > 0) mhz = Math.Min(mhz, Plan.MaxAc); }
         public bool OnBattery() { return Battery; }
+        public int LightLevel = 1, LightEffect = -1, LightColor = -1, LightWrites, Screen = 60; public bool NoLight, OneColor, TellsLight, NoScreen, MicLampOn;
+        public bool HasLight { get { return !NoLight; } }
+        public bool HasEffects { get { return !NoLight; } }
+        public bool HasColors { get { return !NoLight && !OneColor; } }
+        public bool ScreenHere { get { return !NoScreen; } }
+        public int LightNow() { return TellsLight ? LightLevel : -1; }
+        public bool SetLight(int level) { LightWrites++; LightLevel = level; return true; }
+        public bool SetEffect(int effect, int rgb) { LightEffect = effect; LightColor = rgb; return true; }
+        public int ScreenLight() { return NoScreen ? -1 : Screen; }
+        public bool SetScreenLight(int percent) { Screen = percent; return !NoScreen; }
+        public void MicLamp(bool on) { MicLampOn = on; }
         public void CloseLive() { }
     }
 }

@@ -1,6 +1,6 @@
 # TuneDeck
 
-Fan curves, CPU and GPU tuning for ASUS laptops, in one small program.
+Fan curves, CPU and GPU tuning, keyboard light and hotkeys for ASUS laptops, in one small program.
 
 ![TuneDeck on a simulated laptop](docs/tunedeck.png)
 
@@ -19,6 +19,18 @@ A profile holds everything together:
 Pick a profile to turn it on. Changes apply by themselves. For one steady fan speed, click a percentage next to the fan curve. **Off** puts your CPU and GPU settings back, sets the ASUS mode to Balanced, and lets the laptop run its own fans.
 
 Profiles can also turn on when you plug in, go on battery, or start a program. The one you picked last comes back the next time TuneDeck starts.
+
+### Keyboard light and screen
+
+Two sliders under the profiles set the keyboard light and the brightness of the screen. They're the same for every profile and come back when TuneDeck starts or the laptop wakes up. The small palette button has effects, and colours on keyboards that have them.
+
+Tried on the FX516PM, whose keyboard has one colour. Colours, and the USB keyboards of ROG laptops, have not been tried on a real laptop yet.
+
+### Hotkeys
+
+Settings has a list of things a hotkey can do: mute the microphone or the sound, play or pause, switch profiles, open TuneDeck, and change the keyboard light or the screen. Click a box and press the keys you want. They work in every program, and a small message shows what happened.
+
+When ASUS's own service is off, the special keys of the laptop stop working. TuneDeck then looks after them: the microphone key, the Armoury Crate key, Fn + F5 and the keyboard light keys. You can also give them another job.
 
 ### No fan control on your laptop?
 
@@ -72,6 +84,6 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Out .\test.exe -Extra .\Se
 .\test.exe test-output
 ```
 
-The results are written to `test-output\result.txt`. They include thousands of random actions with random hardware failures. Add `engine`, `random`, `window` or `monkey` to run only one part.
+The results are written to `test-output\result.txt`. They include thousands of random actions with random hardware failures. Add `engine`, `random`, `window`, `lights` or `monkey` to run only one part. `keys` tries a real hotkey and mutes the real microphones for a moment.
 
 `tools\crash.ps1` starts the demo, then kills it, ends it with everything it started, or freezes it, and checks that everything is put back.

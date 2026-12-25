@@ -60,6 +60,14 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
+    <Style x:Key="Bare" TargetType="Slider">
+      <Setter Property="IsMoveToPointEnabled" Value="True"/><Setter Property="IsSnapToTickEnabled" Value="True"/><Setter Property="Height" Value="22"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider"><Grid Background="Transparent"><Track x:Name="PART_Track">
+        <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource Rail}" Command="Slider.DecreaseLarge"/></Track.DecreaseRepeatButton><Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource Rail}" Command="Slider.IncreaseLarge"/></Track.IncreaseRepeatButton>
+        <Track.Thumb><Thumb Cursor="Hand"><Thumb.Template><ControlTemplate TargetType="Thumb"><Ellipse Width="17" Height="17" Fill="#EFEFEF" Stroke="#1F1F1F" StrokeThickness="2"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+      </Track></Grid></ControlTemplate></Setter.Value></Setter>
+    </Style>
+
     <Style TargetType="ScrollBar"><Setter Property="MinWidth" Value="0"/><Setter Property="Width" Value="8"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
       <Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="#444444" CornerRadius="3" Margin="2,0,0,0"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
     </ControlTemplate></Setter.Value></Setter></Style>
@@ -86,6 +94,31 @@
     <DockPanel Margin="14,16,4,14">
       <StackPanel DockPanel.Dock="Top" Margin="12,0,0,14"><TextBlock Text="TuneDeck" FontSize="20" FontWeight="SemiBold"/><TextBlock x:Name="Model" Style="{StaticResource S}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/></StackPanel>
       <StackPanel DockPanel.Dock="Bottom" Margin="0,4,0,0"><Button x:Name="OpenSettings" Content="Settings" Style="{StaticResource Quiet}" HorizontalContentAlignment="Left" Padding="12,8"/><CheckBox x:Name="AtStart" Content="Start with Windows" Margin="12,8,0,0"/></StackPanel>
+      <StackPanel x:Name="LightsBox" DockPanel.Dock="Bottom" Margin="12,8,10,6">
+        <Rectangle Height="1" Fill="{StaticResource Line}" Margin="0,0,0,10"/>
+        <StackPanel x:Name="KeyLightBox">
+          <DockPanel>
+            <Button x:Name="OpenEffects" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Padding="6,2" Margin="4,0,-6,0" ToolTip="Effects and colours" AutomationProperties.Name="Keyboard light: effects and colours"><StackPanel Orientation="Horizontal"><Ellipse x:Name="ColorDot" Width="11" Height="11" Margin="0,1,6,0"/><TextBlock Text="&#xE790;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center"/></StackPanel></Button>
+            <TextBlock x:Name="KeyLightText" DockPanel.Dock="Right" Foreground="{StaticResource Soft}" VerticalAlignment="Center"/><TextBlock Text="Keyboard light" VerticalAlignment="Center"/>
+          </DockPanel>
+          <Slider x:Name="KeyLight" Minimum="0" Maximum="3" TickFrequency="1" SmallChange="1" LargeChange="1" AutomationProperties.Name="Keyboard light"/>
+        </StackPanel>
+        <StackPanel x:Name="ScreenBox" Margin="0,4,0,0">
+          <DockPanel><TextBlock x:Name="ScreenText" DockPanel.Dock="Right" Foreground="{StaticResource Soft}"/><TextBlock Text="Screen"/></DockPanel>
+          <Slider x:Name="ScreenLight" Minimum="0" Maximum="100" TickFrequency="1" SmallChange="5" LargeChange="10" AutomationProperties.Name="Screen brightness"/>
+        </StackPanel>
+        <Popup x:Name="Effects" StaysOpen="False" Placement="Right" HorizontalOffset="14" VerticalOffset="-60" AllowsTransparency="True" PopupAnimation="Fade">
+          <Border Background="#1F1F1F" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="10" Padding="16,13" Width="300"><StackPanel TextBlock.Foreground="{StaticResource Ink}" TextBlock.FontFamily="Segoe UI Variable Text, Segoe UI" TextBlock.FontSize="13">
+            <TextBlock Text="Keyboard light" Style="{StaticResource H}"/>
+            <Border Style="{StaticResource SegBox}" Margin="0,9,0,0"><UniformGrid x:Name="EffectSeg" Rows="1"/></Border>
+            <StackPanel x:Name="ColorBox">
+              <TextBlock Text="Colour" Margin="0,13,0,5"/><UniformGrid x:Name="Swatches" Columns="5"/>
+              <Grid Margin="0,9,0,0"><Border Height="8" CornerRadius="4" VerticalAlignment="Center"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#FF0000" Offset="0"/><GradientStop Color="#FFFF00" Offset="0.167"/><GradientStop Color="#00FF00" Offset="0.333"/><GradientStop Color="#00FFFF" Offset="0.5"/><GradientStop Color="#0000FF" Offset="0.667"/><GradientStop Color="#FF00FF" Offset="0.833"/><GradientStop Color="#FF0000" Offset="1"/></LinearGradientBrush></Border.Background></Border><Slider x:Name="Hue" Style="{StaticResource Bare}" Minimum="0" Maximum="359" TickFrequency="1" SmallChange="5" LargeChange="30" AutomationProperties.Name="Any colour"/></Grid>
+            </StackPanel>
+            <TextBlock x:Name="LightNote" Style="{StaticResource S}" FontSize="12" Margin="0,11,0,0"/>
+          </StackPanel></Border>
+        </Popup>
+      </StackPanel>
       <Button x:Name="New" DockPanel.Dock="Bottom" Content="+  New profile" Style="{StaticResource Quiet}" HorizontalContentAlignment="Left" Padding="12,8"/>
       <ListBox x:Name="List" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Profiles"/>
     </DockPanel>
@@ -99,6 +132,14 @@
         <WrapPanel Margin="0,10,0,0"><Button x:Name="ClearAll" Content="Close them all" Margin="0,0,8,0"/><Button x:Name="RestoreServices" Content="Turn the services back on"/></WrapPanel>
         <TextBlock x:Name="ClearText" Style="{StaticResource S}" Margin="0,8,0,0"/>
         <CheckBox x:Name="AutoClose" Content="Close these programs by itself while a profile is on" Margin="0,12,0,0"/>
+      </StackPanel></Border>
+      <Border Style="{StaticResource CardBox}" Margin="0,12,0,0"><StackPanel>
+        <TextBlock Text="Hotkeys" Style="{StaticResource H}"/>
+        <TextBlock Style="{StaticResource S}" Margin="0,4,0,10" Text="They work in every program and in games. Click a box and press the keys you want. Backspace clears it, Esc cancels."/>
+        <CheckBox x:Name="SpecialKeys" Content="Make this laptop's own special keys work"/>
+        <TextBlock x:Name="SpecialText" Style="{StaticResource S}" Margin="40,3,0,0"/>
+        <TextBlock x:Name="KeyText" TextWrapping="Wrap" Margin="0,10,0,0" Foreground="#FAB219"/>
+        <StackPanel x:Name="KeyRows" Margin="0,8,0,0"/>
       </StackPanel></Border>
       <Border Style="{StaticResource CardBox}" Margin="0,12,0,0"><StackPanel>
         <TextBlock Text="Updates" Style="{StaticResource H}"/>

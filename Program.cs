@@ -14,7 +14,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("TuneDeck")]
 [assembly: AssemblyDescription("Fan curves, CPU and GPU tuning for ASUS laptops")]
-[assembly: AssemblyVersion("0.3.2.0")]
+[assembly: AssemblyVersion("0.4.0.0")]
 
 namespace TuneDeck
 {
@@ -184,11 +184,11 @@ namespace TuneDeck
             Engine.Rescue(hw, store);                                       // if the laptop lost power while TuneDeck was in control
             var host = new Host(hw, store, folder, demo, true, sys); if (host.Engine.LastEndedBadly) { host.Engine.Distrust(); host.Engine.ClearMarks(); }
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            var deck = new Deck(host);
+            var lights = new Lights(host); var keys = new HotKeys(host, lights, demo); var deck = new Deck(host, lights, keys); keys.ToggleWindow = delegate { if (deck.InFront) deck.Close(); else deck.Open(); };
             using (var tray = new Forms.NotifyIcon { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Exe), Text = "TuneDeck", Visible = true })
             {
                 bool quitting = false;
-                Action quit = delegate { if (quitting) return; quitting = true; tray.Visible = false; deck.Close(); host.Quit(); app.Shutdown(); };
+                Action quit = delegate { if (quitting) return; quitting = true; tray.Visible = false; deck.Close(); keys.Dispose(); lights.Flush(); host.Quit(); app.Shutdown(); };
                 Func<string, bool> restart = delegate(string again) { try { Process.Start(new ProcessStartInfo(Exe, again) { Verb = "runas" }).Dispose(); } catch (System.ComponentModel.Win32Exception) { return false; } quit(); return true; };       // the user can still say no, and then nothing happens; the new one waits for this one to end
                 deck.RestartAsAdmin = delegate(string profile) { restart("--after " + Process.GetCurrentProcess().Id + " --use \"" + profile + "\"" + (demo ? " --demo" : "") + " --folder \"" + folder.TrimEnd('\\') + "\""); };
                 var menu = new Forms.ContextMenu();
@@ -214,14 +214,14 @@ namespace TuneDeck
                 bool battery = hw.OnBattery();                                // Windows also reports every percent of battery, which needs nothing
                 SystemEvents.PowerModeChanged += delegate(object s, PowerModeChangedEventArgs e)
                 {
-                    if (e.Mode == PowerModes.Suspend) host.Engine.Sleeping(); else if (e.Mode == PowerModes.Resume) host.Do(host.Engine.AwakeAgain);
+                    if (e.Mode == PowerModes.Suspend) host.Engine.Sleeping(); else if (e.Mode == PowerModes.Resume) { host.Do(host.Engine.AwakeAgain); host.Do(lights.Restore); }
                     else { bool now = hw.OnBattery(); if (now != battery) { battery = now; host.Do(host.Engine.Reapply); } }
                 };
-                var sleep = new SleepWatch(host.Engine.Sleeping, delegate { host.Do(host.Engine.AwakeAgain); });      // laptops that never fully sleep don't always tell programs the usual way
+                var sleep = new SleepWatch(host.Engine.Sleeping, delegate { host.Do(host.Engine.AwakeAgain); host.Do(lights.Restore); });      // laptops that never fully sleep don't always tell programs the usual way
                 app.SessionEnding += delegate { host.Shutdown(); };
                 app.DispatcherUnhandledException += delegate(object s, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e) { host.Log(e.Exception.ToString()); e.Handled = true; };      // a hiccup in the window shouldn't end the fan control
                 AppDomain.CurrentDomain.UnhandledException += delegate { host.Quit(); };
-                host.Start();
+                host.Start(); host.Do(lights.Restore); keys.Apply(); System.Threading.Tasks.Task.Run(new Action(lights.ReadScreen)).ContinueWith(t => app.Dispatcher.BeginInvoke(new Action(keys.Apply)));      // only now is it known whether the screen can be dimmed
                 string use = Arg(args, "--use"); var chosen = use == null ? null : store.Find(use); if (chosen != null) host.Turn(chosen); else host.TurnOnLast();
                 if (!Has(args, "--tray")) deck.Open();
                 if (!demo) Updater.Begin(delegate { return "--folder \"" + folder.TrimEnd('\\') + "\"" + (host.WindowOpen ? "" : " --tray"); });

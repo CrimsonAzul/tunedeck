@@ -1,5 +1,6 @@
 // TuneDeck - everything that talks to the laptop. Nothing outside this file touches hardware.
 //   ASUS modes, fans, temperatures : the control device that comes with ASUS laptops (\\.\ATKACPI)
+//   Keyboard light, screen          : see Lights.cs
 //   CPU boost, priority, top speed : the active Windows power plan
 //   GPU clock offsets              : NVIDIA's nvapi64.dll (needs admin)      GPU speed limit and live values : nvml.dll
 using System;
@@ -56,6 +57,12 @@ namespace TuneDeck
         string WriteGpuLimit(int mhz);                                     // 0 = no limit
         GpuLive ReadGpuLive();
         void CpuLive(out int use, out int mhz);
+        bool HasLight { get; }                                             // a keyboard light with a few steps. HasEffects: it can breathe. HasColors: and show colours
+        bool HasEffects { get; } bool HasColors { get; } bool ScreenHere { get; }
+        int LightNow();                                                    // -1 = this laptop doesn't say
+        bool SetLight(int level); bool SetEffect(int effect, int rgb);
+        int ScreenLight(); bool SetScreenLight(int percent);               // -1 = no screen Windows can dim. Both take a moment
+        void MicLamp(bool on);                                             // the small lamp in the microphone key, on some models
         bool OnBattery();
         void CloseLive();                                                  // lets the GPU go to sleep while nobody is looking
     }
@@ -110,6 +117,23 @@ namespace TuneDeck
         public bool SetFanSpeed(int fan, int percent) { if (fan == 1 && !secondFan) return true; byte v = (byte)(Math.Max(0, Math.Min(100, percent)) * 255 / 100); return Write(DevSpeed[fan], new[] { v, v }); }
         public bool SetFanCurve(int fan, Curve c) { return fan == 1 && !secondFan || Write(DevCurve[fan], c.ToEight()); }
 
+        // ---------- lights ----------
+        const uint DevLight = 0x00050021, DevEffect = 0x00100056, DevEffect2 = 0x0010005A, DevMicLamp = 0x00040017; bool light, effects, micLamp; volatile bool screenHere;
+        public bool HasLight { get { return light || RogKeyboard.Here; } }
+        public bool HasEffects { get { return effects || RogKeyboard.HasEffects; } }
+        public bool HasColors { get { return HasEffects && !Glow.OneColor(Model); } }
+        public bool ScreenHere { get { return screenHere; } }
+        public int LightNow() { int v = light ? Read(DevLight) : -1; return v < 0 || (v & 0x8000) != 0 ? -1 : Math.Min(Glow.Steps, v & 0x7F); }
+        public bool SetLight(int level) { bool here = light && Write(DevLight, BitConverter.GetBytes(0x80 | Math.Max(0, Math.Min(Glow.Steps, level)))); return RogKeyboard.Light(level) || here; }
+        public bool SetEffect(int effect, int rgb)                         // newer TUF models take it on a second address, in two parts
+        {
+            if (!effects) return RogKeyboard.Effect(effect, rgb);
+            return Write(DevEffect, Glow.TufEffect(0xB4, effect, rgb)) || Write(DevEffect2, Glow.TufEffect(0xB3, effect, rgb)) && Write(DevEffect2, Glow.TufEffect(0xB4, effect, rgb));
+        }
+        public int ScreenLight() { int v = ScreenLamp.Read(); screenHere = v >= 0; return v; }
+        public bool SetScreenLight(int percent) { return ScreenLamp.Write(percent); }
+        public void MicLamp(bool on) { if (micLamp) Write(DevMicLamp, BitConverter.GetBytes(on ? 1 : 0)); }
+
         // ---------- set-up ----------
         public string Model { get; private set; }
         public FanKind Fans { get; private set; }
@@ -132,6 +156,7 @@ namespace TuneDeck
             rog = Read(DevMode) >= 0; vivo = !rog && Read(DevVivoMode) >= 0;
             Fans = LooksLikeCurve(Call(Get, DevCurve[0], new byte[4])) ? FanKind.Curve : Read(DevSpeed[0]) >= 0 ? FanKind.Speed : FanKind.None;
             secondFan = Fans == FanKind.Curve ? LooksLikeCurve(Call(Get, DevCurve[1], new byte[4])) : Read(DevSpeed[1]) >= 0;
+            light = Read(DevLight) >= 0; effects = light && (Read(DevEffect) >= 0 || Read(DevEffect2) >= 0); micLamp = Read(DevMicLamp) >= 0;
             FindGpuNode();
             HasNvidia = node != 0 || OpenNvapi();                          // may be asleep right now; it is only asked when it's awake
             GpuMaxClock = 2100; uint m;
